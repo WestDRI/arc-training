@@ -417,7 +417,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </div>
 <section id="setup" class="level2">
 <h2 class="anchored" data-anchor-id="setup">Setup</h2>
-<div id="5c8a92ff" class="cell" data-execution_count="1">
+<div id="5c8a92ff" class="cell" data-execution_count="2">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> re  <span class="co"># to split CamelCase class names into words</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -427,7 +427,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torch.utils.data <span class="im">import</span> DataLoader, Subset</span>
 <span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.datasets <span class="im">import</span> EuroSAT</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div id="fe4ae733" class="cell" data-execution_count="2">
+<div id="fe4ae733" class="cell" data-execution_count="3">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>device <span class="op">=</span> (</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    torch.accelerator.current_accelerator()</span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> torch.accelerator.is_available()</span>
@@ -441,7 +441,7 @@ Device: cuda</code></pre>
 </div>
 </div>
 <p>We use the original OpenAI CLIP with a ViT-B/32 image encoder, through <a href="https://github.com/mlfoundations/open_clip">open_clip</a>, a library dedicated to these models:</p>
-<div id="445136f5" class="cell" data-execution_count="3">
+<div id="445136f5" class="cell" data-execution_count="4">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>model, _, preprocess <span class="op">=</span> open_clip.create_model_and_transforms(</span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="st">"ViT-B-32-quickgelu"</span>, pretrained<span class="op">=</span><span class="st">"openai"</span></span>
 <span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>)</span>
@@ -457,7 +457,7 @@ Device: cuda</code></pre>
 <li>The <code>-quickgelu</code> suffix selects the activation of the original OpenAI training run: same architecture, subtly different network.</li>
 </ul>
 <p>The third return value is CLIP’s own preprocessing. Unlike <a href="../../ai/pt2/pt2_transfer.html">the ResNet-18 experiment</a>, where we kept our 64 × 64 images, here we use it as-is:</p>
-<div id="25d573bb" class="cell" data-execution_count="4">
+<div id="25d573bb" class="cell" data-execution_count="5">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(preprocess)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>Compose(
@@ -475,7 +475,7 @@ Device: cuda</code></pre>
 <h2 class="anchored" data-anchor-id="prompts-as-a-classifier">Prompts as a classifier</h2>
 <p>Our class names are CamelCase identifiers (<code>AnnualCrop</code>); text encoders want words. A regular expression splits a name wherever an uppercase letter starts a new word:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb8"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="b89abf12" class="cell" data-execution_count="6">
+<div id="b89abf12" class="cell" data-execution_count="7">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> to_words(name):</span>
 <span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="co"># insert a space before each capital (except the first), lowercase</span></span>
 <span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> re.sub(<span class="vs">r"</span><span class="kw">(</span><span class="fu">?&lt;</span><span class="vs">!</span><span class="dv">^</span><span class="kw">)</span><span class="ex">(</span><span class="fu">?=</span><span class="pp">[A-Z]</span><span class="ex">)</span><span class="vs">"</span>, <span class="st">" "</span>, name).lower()</span>
@@ -486,7 +486,7 @@ Device: cuda</code></pre>
 </div>
 </div>
 <p>The classifier is a list of sentences, one per class, described the way a caption would describe them:</p>
-<div id="5189d6e7" class="cell" data-execution_count="7">
+<div id="5189d6e7" class="cell" data-execution_count="8">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>classes <span class="op">=</span> EuroSAT(root<span class="op">=</span>root).classes</span>
 <span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>prompts <span class="op">=</span> [<span class="ss">f"a satellite image of </span><span class="sc">{</span>to_words(c)<span class="sc">}</span><span class="ss">"</span> <span class="cf">for</span> c <span class="kw">in</span> classes]</span>
 <span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(prompts[:<span class="dv">3</span>])</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
@@ -495,7 +495,7 @@ Device: cuda</code></pre>
 </div>
 </div>
 <p>Both encoders project into the same space, where matching image-text pairs sit close together. Encoding the prompts and normalizing the result gives us one vector per class:</p>
-<div id="302e7162" class="cell" data-execution_count="8">
+<div id="302e7162" class="cell" data-execution_count="9">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>tokens <span class="op">=</span> tokenizer(prompts).to(device)</span>
 <span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> torch.inference_mode():</span>
 <span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>    text_features <span class="op">=</span> model.encode_text(tokens)</span>
@@ -514,7 +514,7 @@ Device: cuda</code></pre>
 <section id="images-once" class="level2">
 <h2 class="anchored" data-anchor-id="images-once">Images, once</h2>
 <p>The image side is one pass over the validation set with CLIP’s preprocessing, no training machinery anywhere:</p>
-<div id="271ee064" class="cell" data-execution_count="9">
+<div id="271ee064" class="cell" data-execution_count="10">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb15"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a>val <span class="op">=</span> Subset(EuroSAT(root<span class="op">=</span>root, transform<span class="op">=</span>preprocess),</span>
 <span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>             torch.load(root <span class="op">/</span> <span class="st">"split.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)[<span class="st">"val"</span>])</span>
 <span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>val_loader <span class="op">=</span> DataLoader(</span>
@@ -533,7 +533,7 @@ Device: cuda</code></pre>
 </div>
 </div>
 <p>Classifying is now a matrix product: the similarities between every image and every class sentence, and a <code>argmax</code> along the classes:</p>
-<div id="04456be8" class="cell" data-execution_count="10">
+<div id="04456be8" class="cell" data-execution_count="11">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a>logits <span class="op">=</span> img_features <span class="op">@</span> text_features.T</span>
 <span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a>preds <span class="op">=</span> logits.argmax(dim<span class="op">=</span><span class="dv">1</span>)</span>
 <span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>acc <span class="op">=</span> (preds <span class="op">==</span> targets).<span class="bu">float</span>().mean()</span>
@@ -547,7 +547,7 @@ Device: cuda</code></pre>
 <section id="phrasing-matters" class="level2">
 <h2 class="anchored" data-anchor-id="phrasing-matters">Phrasing matters</h2>
 <p>The prompt list <em>is</em> the classifier, so its wording matters. The same features, three phrasings:</p>
-<div id="85411eca" class="cell" data-execution_count="11">
+<div id="85411eca" class="cell" data-execution_count="12">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb19"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> zero_shot_accuracy(template):</span>
 <span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>    texts <span class="op">=</span> [template.<span class="bu">format</span>(to_words(c)) <span class="cf">for</span> c <span class="kw">in</span> classes]</span>
 <span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>    tokens <span class="op">=</span> tokenizer(texts).to(device)</span>
@@ -574,7 +574,7 @@ Device: cuda</code></pre>
 <section id="where-does-it-break" class="level2">
 <h2 class="anchored" data-anchor-id="where-does-it-break">Where does it break?</h2>
 <p>Per-class recall shows the shape of the failure much better than the 39% average:</p>
-<div id="89b78e8b" class="cell" data-execution_count="12">
+<div id="89b78e8b" class="cell" data-execution_count="13">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb21"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a>recall <span class="op">=</span> torch.stack([</span>
 <span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a>    (preds[targets <span class="op">==</span> c] <span class="op">==</span> c).<span class="bu">float</span>().mean() <span class="cf">for</span> c <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">10</span>)</span>
 <span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>])</span>
@@ -598,7 +598,7 @@ Device: cuda</code></pre>
 <section id="when-to-reach-for-zero-shot" class="level2">
 <h2 class="anchored" data-anchor-id="when-to-reach-for-zero-shot">When to reach for zero-shot</h2>
 <p>Zero-shot costs no labels, no training, and one line of change to retarget: a different prompt list is a different classifier. That makes it the cheapest first experiment in applied deep learning: a floor under any labelling effort, a way to explore what a model knows about a domain before investing, and occasionally (web-adjacent domains, open-ended label spaces) the final solution.</p>
-<p>Specialized domains pull the other way. On EuroSAT, 39% zero-shot against 96% fine-tuned is the honest comparison, and the reason the fine-tuning section of this course exists.</p>
+<p>Specialized domains pull the other way. On EuroSAT, 39% zero-shot against 96% fine-tuned is the real comparison, and the reason the fine-tuning section of this course exists.</p>
 <p>Where this is heading is bigger than classification: the same image encoders, paired with language models, answer free-form questions about images. Our webinar <a href="../../ai/nlp/wb_llm_era.html">The LLM era</a> picks up that thread.</p>
 <div class="exo">
 <div class="yourturn">

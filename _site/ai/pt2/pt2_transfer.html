@@ -434,12 +434,13 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 
 
 <div class="def">
-<p><a href="../../ai/pt2/pt2_loop.html">The training loop</a> gave us an honest baseline: about 81% validation accuracy on EuroSAT. The model had to learn everything, edges and textures included, from our 21,600 training images.</p>
-<p>Pretrained models arrive knowing all of that: they were trained on ImageNet, 1.2 million photographs. Transfer learning keeps their feature extractors and retrains a small part for our classes. In this section we run the same loop on such a model and watch the baseline collapse.</p>
+<p><a href="../../ai/pt2/pt2_loop.html">The training loop</a> gave us a decent baseline: about 81% validation accuracy on EuroSAT. By starting with random weights and biases, the model had to learn everything from scratch, edges and textures included, from our 21,600 training images.</p>
+<p>Vision pretrained models already know all of that since they were trained on image datasets (e.g.&nbsp;ImageNet’s 1.2 million photographs). Transfer learning keeps their feature extractors and retrains the last layer for new classes.</p>
+<p>In this section we run the same loop on such a model and watch the baseline collapse.</p>
 </div>
 <section id="setup" class="level2">
 <h2 class="anchored" data-anchor-id="setup">Setup</h2>
-<div id="4356ac0d" class="cell" data-execution_count="1">
+<div id="4356ac0d" class="cell" data-execution_count="2">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> math  <span class="co"># cosine schedule</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> time  <span class="co"># epoch timing</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
@@ -455,7 +456,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.models <span class="im">import</span> ResNet18_Weights, resnet18</span>
 <span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.transforms <span class="im">import</span> v2 <span class="im">as</span> T</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div id="124ccde0" class="cell" data-execution_count="2">
+<div id="124ccde0" class="cell" data-execution_count="3">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>device <span class="op">=</span> (</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    torch.accelerator.current_accelerator()</span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> torch.accelerator.is_available()</span>
@@ -470,7 +471,7 @@ Device: cuda</code></pre>
 </div>
 <p>The <a href="../../ai/pt2/pt2_augmentation.html">canonical data pipeline</a> of the course, unchanged:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="c414d1d5" class="cell" data-execution_count="4">
+<div id="c414d1d5" class="cell" data-execution_count="5">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>IMAGENET_MEAN, IMAGENET_STD <span class="op">=</span> [<span class="fl">0.485</span>, <span class="fl">0.456</span>, <span class="fl">0.406</span>], [<span class="fl">0.229</span>, <span class="fl">0.224</span>, <span class="fl">0.225</span>]</span>
 <span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>train_tf <span class="op">=</span> T.Compose([</span>
@@ -515,7 +516,7 @@ Device: cuda</code></pre>
 <section id="a-pretrained-backbone" class="level2">
 <h2 class="anchored" data-anchor-id="a-pretrained-backbone">A pretrained backbone</h2>
 <p>Torchvision ships <a href="https://pytorch.org/vision/stable/models/resnet.html">ResNet-18</a>, a classic convolutional network, with several sets of trained weights. Weights are referenced through enums, so that a recipe stays identifiable:</p>
-<div id="2ce52596" class="cell" data-execution_count="5">
+<div id="2ce52596" class="cell" data-execution_count="6">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>weights <span class="op">=</span> ResNet18_Weights.IMAGENET1K_V1</span>
 <span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>model <span class="op">=</span> resnet18(weights<span class="op">=</span>weights).to(device)</span>
 <span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"</span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> model.parameters())<span class="sc">:,}</span><span class="ss"> parameters"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
@@ -532,7 +533,7 @@ Device: cuda</code></pre>
 <section id="a-new-head" class="level2">
 <h2 class="anchored" data-anchor-id="a-new-head">A new head</h2>
 <p>The last layer of ResNet-18 scores 1,000 ImageNet classes: <code>model.fc</code>, a linear layer from 512 features. It is the only part that knows about ImageNet’s labels, and the only part we cannot reuse. We swap it for a head that scores our 10 classes:</p>
-<div id="67d7420d" class="cell" data-execution_count="6">
+<div id="67d7420d" class="cell" data-execution_count="7">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a>model.fc <span class="op">=</span> nn.Linear(<span class="dv">512</span>, <span class="dv">10</span>).to(device)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 <p>For fine-tuning, we proceed in two phases of increasing cost, a standard recipe for transfer learning.</p>
@@ -540,7 +541,7 @@ Device: cuda</code></pre>
 <section id="phase-1-train-the-head" class="level2">
 <h2 class="anchored" data-anchor-id="phase-1-train-the-head">Phase 1: train the head</h2>
 <p>The backbone’s features are already excellent; left alone they would settle nicely. We freeze every parameter, then hand-train only the new head:</p>
-<div id="cf3f9781" class="cell" data-execution_count="7">
+<div id="cf3f9781" class="cell" data-execution_count="8">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb10"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
 <span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>    p.requires_grad_(<span class="va">False</span>)  <span class="co"># freeze everything</span></span>
 <span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>model.fc.weight.requires_grad_(<span class="va">True</span>)   <span class="co"># ... then unfreeze the new head</span></span>
@@ -556,7 +557,7 @@ Device: cuda</code></pre>
 <li>Frozen parameters receive no gradients, so the optimizer only ever updates the 5,130 values of the head.</li>
 <li>The forward pass through the frozen backbone builds no autograd graph: memory use drops and epochs run about as fast as inference.</li>
 </ul>
-<div id="d78fdae4" class="cell" data-execution_count="8">
+<div id="d78fdae4" class="cell" data-execution_count="9">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb12"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a>optimizer <span class="op">=</span> torch.optim.AdamW(trainable, lr<span class="op">=</span><span class="fl">1e-3</span>, weight_decay<span class="op">=</span><span class="fl">0.01</span>)</span>
 <span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a>freeze_bn <span class="op">=</span> <span class="va">True</span>  <span class="co"># explained below</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
@@ -567,10 +568,10 @@ Device: cuda</code></pre>
 <section id="the-same-loop" class="level2">
 <h2 class="anchored" data-anchor-id="the-same-loop">The same loop</h2>
 <p>Everything else is <a href="../../ai/pt2/pt2_loop.html">the loop of the previous section</a>, copied with one change: the number of epochs and the checkpoint path become arguments. The autocast gate comes along unchanged (bf16 stays off on this Turing GPU, <a href="../../ai/pt2/pt2_loop.html">for the measured reason</a>):</p>
-<div id="a6950bfe" class="cell" data-execution_count="9">
+<div id="a6950bfe" class="cell" data-execution_count="10">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>use_bf16 <span class="op">=</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span> <span class="kw">and</span> torch.cuda.get_device_capability()[<span class="dv">0</span>] <span class="op">&gt;=</span> <span class="dv">8</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div id="ea32f476" class="cell" data-execution_count="10">
+<div id="ea32f476" class="cell" data-execution_count="11">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> make_scheduler(max_epochs):</span>
 <span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>    <span class="co">"""Warmup (1 epoch) + cosine decay, recomputed for each phase."""</span></span>
 <span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>    warmup <span class="op">=</span> <span class="bu">len</span>(train_loader)  <span class="co"># 1 epoch in steps</span></span>
@@ -584,7 +585,7 @@ Device: cuda</code></pre>
 <span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div id="113ced19" class="cell" data-execution_count="11">
+<div id="113ced19" class="cell" data-execution_count="12">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb15"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> train_epoch():</span>
 <span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>    model.train()</span>
 <span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> freeze_bn:  <span class="co"># phase 1: the pretrained normalization stays put too</span></span>
@@ -655,7 +656,7 @@ Device: cuda</code></pre>
 <li>Clipping and the metric bookkeeping are <a href="../../ai/pt2/pt2_loop.html">as before</a>.</li>
 </ul>
 <p>Phase 1, six epochs:</p>
-<div id="c60d36e7" class="cell" data-execution_count="12">
+<div id="c60d36e7" class="cell" data-execution_count="13">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a>history_fe <span class="op">=</span> fit(<span class="dv">6</span>, root <span class="op">/</span> <span class="st">"best_fe.pt"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>epoch  1  train 1.170  val 0.752  acc 75.4%  22.2 s *
@@ -671,7 +672,7 @@ epoch  6  train 0.381  val 0.465  acc 83.9%   5.7 s</code></pre>
 <section id="phase-2-fine-tune-everything" class="level2">
 <h2 class="anchored" data-anchor-id="phase-2-fine-tune-everything">Phase 2: fine-tune everything</h2>
 <p>Now that the head produces sensible scores, gradients through the whole network are meaningful (a randomly-initialized head would have shredded the pretrained features). We unfreeze, start from the best phase-1 weights, and retrain with <strong>differential learning rates</strong>: the pretrained backbone gets a small rate (its features need gentle adjustments), the head keeps a larger one (it is still the fastest learner):</p>
-<div id="df593852" class="cell" data-execution_count="13">
+<div id="df593852" class="cell" data-execution_count="14">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb18"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a>model.load_state_dict(torch.load(root <span class="op">/</span> <span class="st">"best_fe.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)[<span class="st">"model"</span>])</span>
 <span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
 <span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a>    p.requires_grad_(<span class="va">True</span>)</span>
@@ -685,7 +686,7 @@ epoch  6  train 0.381  val 0.465  acc 83.9%   5.7 s</code></pre>
 <span id="cb18-11"><a href="#cb18-11" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb18-12"><a href="#cb18-12" aria-hidden="true" tabindex="-1"></a>trainable <span class="op">=</span> [p <span class="cf">for</span> p <span class="kw">in</span> model.parameters() <span class="cf">if</span> p.requires_grad]  <span class="co"># now all of them</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div id="b0c70ccd" class="cell" data-execution_count="14">
+<div id="b0c70ccd" class="cell" data-execution_count="15">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb19"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a>history_ft <span class="op">=</span> fit(<span class="dv">5</span>, root <span class="op">/</span> <span class="st">"best_ft.pt"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>epoch  1  train 0.675  val 0.337  acc 89.3%  10.5 s *
@@ -696,7 +697,7 @@ epoch  5  train 0.111  val 0.094  acc 96.8%  10.4 s *</code></pre>
 </div>
 </div>
 <p>The epochs are slower (backward now runs through the whole network) and the gains come in smaller steps: this is refinement, not a jump. But the validation accuracy climbs into the middle 90s, where the from-scratch baseline’s 81% looks like a warm-up.</p>
-<div id="d5a72dc4" class="cell" data-execution_count="15">
+<div id="d5a72dc4" class="cell" data-execution_count="16">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb21"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a>ckpt <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"best_ft.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
 <span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="ss">f"best epoch: </span><span class="sc">{</span>ckpt[<span class="st">'epoch'</span>]<span class="sc">}</span><span class="ss">  val acc: </span><span class="sc">{</span>ckpt[<span class="st">'val_acc'</span>]<span class="sc">:.1%}</span><span class="ss">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
@@ -707,7 +708,7 @@ epoch  5  train 0.111  val 0.094  acc 96.8%  10.4 s *</code></pre>
 <section id="the-payoff" class="level2">
 <h2 class="anchored" data-anchor-id="the-payoff">The payoff</h2>
 <p>The learning curves of the fine-tuning phase, for the record:</p>
-<div id="9c46c3ea" class="cell" data-execution_count="16">
+<div id="9c46c3ea" class="cell" data-execution_count="17">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb23"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>fig, (ax1, ax2) <span class="op">=</span> plt.subplots(<span class="dv">1</span>, <span class="dv">2</span>, figsize<span class="op">=</span>(<span class="dv">9</span>, <span class="fl">3.5</span>))</span>
 <span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>epochs <span class="op">=</span> <span class="bu">range</span>(<span class="dv">1</span>, <span class="bu">len</span>(history_ft[<span class="st">"train_loss"</span>]) <span class="op">+</span> <span class="dv">1</span>)</span>
 <span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>ax1.plot(epochs, history_ft[<span class="st">"train_loss"</span>], label<span class="op">=</span><span class="st">"train"</span>)</span>
@@ -739,7 +740,7 @@ epoch  5  train 0.111  val 0.094  acc 96.8%  10.4 s *</code></pre>
 <section id="timm-the-wider-catalog" class="level2">
 <h2 class="anchored" data-anchor-id="timm-the-wider-catalog">timm: the wider catalog</h2>
 <p>Torchvision carries the classics; <a href="https://github.com/huggingface/pytorch-image-models">timm</a> is the catalog: tens of thousands of image models with trained weights, wrapped in one interface. A taste:</p>
-<div id="0a9bd4de" class="cell" data-execution_count="17">
+<div id="0a9bd4de" class="cell" data-execution_count="18">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb24"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name <span class="kw">in</span> timm.list_models(<span class="st">"resnet18*"</span>):</span>
 <span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(name)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
