@@ -5,7 +5,7 @@ author: Marie-Hélène Burle
 
 :::{.def}
 
-[The training loop](pt2_loop.qmd) of the previous section is modern and complete, but it runs exactly as written: one Python-level operation at a time. This section covers the standard levers that make a working loop fast: `torch.compile`, reduced-precision matrix math, the profiler that tells you where the time actually goes, and the arithmetic that tells you whether a model fits on a GPU.
+The training loop of the previous section is complete, but it runs exactly as written: one Python-level operation at a time. This section covers the standard levers that make a working loop fast: just-in-time compilation, reduced-precision matrix math, the profiler that tells you where the time actually goes, and the arithmetic that tells you whether a model fits on a GPU.
 
 :::
 
@@ -124,7 +124,7 @@ def timed_epoch(m):
 
 ```{python}
 timed_epoch(model)  # warmup
-print(f"eager: {timed_epoch(model):4.1f} s")
+print(f"Eager: {timed_epoch(model):4.1f} s")
 ```
 
 This is eager PyTorch: each operation is launched one at a time, exactly as the code is written. On small models like ours, the accelerator spends much of each step waiting for the next kernel launch: the model is so small that its 95,000 parameters cannot keep the hardware busy.
@@ -145,11 +145,11 @@ compiled = torch.compile(model)
 t0 = time.perf_counter()
 timed_epoch(compiled)  # first call: compiles
 torch.accelerator.synchronize()
-print(f"first epoch (with compilation): {time.perf_counter() - t0:4.1f} s")
+print(f"First epoch (with compilation): {time.perf_counter() - t0:4.1f} s")
 ```
 
 ```{python}
-print(f"compiled, steady state: {timed_epoch(compiled):4.1f} s")
+print(f"Compiled, steady state: {timed_epoch(compiled):4.1f} s")
 ```
 
 Two things to read in these numbers:
@@ -179,7 +179,7 @@ A graph is compiled for the shapes it sees. Our training loader yields batches o
 
 ## TF32
 
-The compute that dominates training is matrix multiplication, and GPUs have fast units for it. Since the Ampere generation (2020), NVIDIA GPUs can run [float32]{.codelike} matrix products in [TF32](https://pytorch.org/docs/stable/notes/cuda.html#tf32-on-ampere), a format that keeps [float32]{.codelike}'s range but carries only 10 bits of mantissa. The accuracy loss is invisible for deep learning, and the speedup on matmul-heavy workloads is substantial.
+The compute that dominates training is matrix multiplication and GPUs have fast units for it. Since the Ampere generation (2020), NVIDIA GPUs can run [float32]{.codelike} matrix products in [TF32](https://pytorch.org/docs/stable/notes/cuda.html#tf32-on-ampere), a format that keeps [float32]{.codelike}'s range but carries only 10 bits of mantissa. The accuracy loss is invisible for deep learning, and the speedup on matmul-heavy workloads is substantial.
 
 | Format                | Sign | Exponent | Mantissa | Notes                                                             |
 |:----------------------|:----:|:--------:|:--------:|:------------------------------------------------------------------|
@@ -193,7 +193,11 @@ PyTorch lets you pick how [float32]{.codelike} matmuls are allowed to degrade:
 print(torch.get_float32_matmul_precision())
 ```
 
-The default, `"highest"`, never leaves [float32]{.codelike}. `"high"` allows [TF32]{.codelike} (or [bfloat16]{.codelike} on hardware without [TF32]{.codelike}), and `"medium"` allows [bfloat16]{.codelike}. Convolutions have a separate switch, `torch.backends.cudnn.allow_tf32`, which has been `True` by default for years.
+- The default, `"highest"`, never leaves [float32]{.codelike}.
+- `"high"` allows [TF32]{.codelike} (or [bfloat16]{.codelike} on hardware without [TF32]{.codelike}).
+- `"medium"` allows [bfloat16]{.codelike}.
+
+Convolutions have a separate switch, `torch.backends.cudnn.allow_tf32`, which has been `True` by default for years.
 
 ```{.python}
 torch.set_float32_matmul_precision("high")  # one line, usually near the top of a script
@@ -201,13 +205,15 @@ torch.set_float32_matmul_precision("high")  # one line, usually near the top of 
 
 :::{.note}
 
-[TF32]{.codelike} needs Ampere or newer. The RTX 2060 this page renders on is a Turing GPU: no [TF32]{.codelike} units, so the setting changes nothing here, and [our bf16 gate](pt2_loop.qmd) keeps autocast off for the same reason. On the cluster GPUs of the later sections, both switches open and the same code speeds up.
+[TF32]{.codelike} needs Ampere or newer. The RTX 2060 this page renders on is a Turing GPU: no [TF32]{.codelike} units, so the setting changes nothing here, and [our bf16 gate](pt2_loop.qmd) keeps autocast off for the same reason. On a cluster GPU, both switches would open and the same code would speed up.
 
 :::
 
 ## Profiling
 
-Before optimizing anything, measure. [torch.profiler](https://pytorch.org/docs/stable/profiler.html) records what each part of a step costs: which kernels ran, for how long, on which device.
+Before optimizing anything, measure.
+
+[torch.profiler](https://pytorch.org/docs/stable/profiler.html) records what each part of a step costs: which kernels ran, for how long, and on which device.
 
 ```{python}
 os.environ["KINETO_LOG_LEVEL"] = "100"  # silence the profiler's own logging

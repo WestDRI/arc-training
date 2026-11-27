@@ -7,9 +7,9 @@ mermaid:
 
 :::{.def}
 
-[One GPU, used well](pt2_cluster.qmd), covers most research training. The honest cases for more: the epoch must finish faster, or the batch must be larger, than one GPU allows. The standard answer is **distributed data parallel (DDP)**: one copy of the model per GPU, each fed a different shard of the data, gradients averaged at every step.
+One GPU, used well, covers most research training. When it isn't enough, the first answer is **distributed data parallelism (DDP)**: one copy of the model per GPU, each fed a different shard of the data, gradients averaged at every step.
 
-This section turns our training script into a multi-GPU one. The loop itself does not change; five things around it do.
+This section turns our training script into a multi-GPU one. The loop itself does not change, but five things around it do.
 
 :::
 
@@ -57,7 +57,7 @@ The price is the averaging: an all-reduce across GPUs at every step. That commun
 
 ## The five changes
 
-The complete script is `train_ddp.py`, next to this page's source in the course repository: `train.py` (the [single-GPU script](pt2_cluster.qmd)) plus the changes below. Everything else — the model, the schedule, the clipping, the early stopping — is untouched.
+The complete script is [train_ddp.py]{.codelike}. It builds from [train.py]{.codelike} (the single-GPU script) plus the changes below. Everything else (model, schedule, clipping, early stopping) remains untouched.
 
 **1. A process group.** DDP runs as one *process per GPU*, and the processes must find each other. We let [`torchrun`](https://pytorch.org/docs/stable/elastic/run.html) create and launch them; it fills the environment variables we read:
 
@@ -144,15 +144,22 @@ epoch  2  train 2.268  val 2.248  acc 25.0%   1.9 s *
 
 Two processes on a laptop CPU: no speedup to measure, but every mechanism exercised — sharding, averaging, the single print line per epoch. The same run on GPUs is where the epoch time drops.
 
-On a cluster, the same command goes into the batch script of the [previous section](pt2_cluster.qmd), with as many GPUs requested as processes launched:
+On a cluster batch script, add the following options:
 
 ```{.bash}
+#!/bin/bash
 #SBATCH --gres=gpu:2
 #SBATCH --cpus-per-task=8          # 2 ranks x 2 loaders x 2 workers each
 
 uv run torchrun --nproc-per-node=$SLURM_GPUS_ON_NODE train_ddp.py \
     --epochs 15 --data $SLURM_TMPDIR/data
 ```
+
+:::{.note}
+
+Request as many GPUs as processes launched.
+
+:::
 
 `$SLURM_GPUS_ON_NODE` is set by Slurm from the `--gres` line, so the same script serves a 2-GPU and an 8-GPU node. Multi-node jobs (several machines, one training) are the same idea with rendez-vous configuration; see the [PyTorch distributed docs](https://pytorch.org/docs/stable/distributed.html) when you get there.
 
