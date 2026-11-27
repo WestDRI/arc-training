@@ -14,7 +14,7 @@ train = Subset(eurosat, idx["train"])
 
 
 def timed_pass(num_workers):
-    """Time one full pass over the training data at steady state."""
+    """Time one full pass over the training data."""
     loader = DataLoader(train, batch_size=64, num_workers=num_workers)
     for _ in loader:
         pass  # warmup

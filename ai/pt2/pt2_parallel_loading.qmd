@@ -25,7 +25,7 @@ With `num_workers=n`, the DataLoader spawns `n` worker processes. Each worker pr
 flowchart TB
     classDef default color:#0081c2, stroke:#0081c2;
     D[(Files on disk)] --> w1 & w2 & w3
-    subgraph W["`**&emsp;&emsp;Worker&emsp;processes**`"]
+    subgraph W["`**&emsp;&ensp;Worker&emsp;processes**`"]
         w1[Decode + transform] --> b1[Batch]
         w2[Decode + transform] --> b2[Batch]
         w3[Decode + transform] --> b3[Batch]
@@ -44,9 +44,13 @@ The queue smooths out the hiccups: workers run ahead of the consumer (by how muc
 
 Obviously, workers beyond your CPU count are wasted. But you shouldn't necessarily use as much hardware as is available: every worker is a separate process with a copy of the dataset object and its prefetch buffers. This means that more workers use more RAM.
 
-4 is a reasonable default, but ideally, you want to run tests to find the optimum value. Once the gains flatten, decoding is no longer the bottleneck.
+4 is a reasonable default, but ideally, you want to run tests to find the optimum value.
 
-I ran some measurements on my laptop (8 CPU cores, 16 threads) with the following script. The `timed_pass` function runs one warmup pass (spawning workers and paying the one-time startup cost), then times a second pass in a steady state:
+The optimum depends on the balance between two times: the time the workers need to prepare a batch and the time the rest of the training loop needs to consume it. Once the workers keep up with the loop, additional workers bring nothing. So the meaningful test is to time epochs of the real training loop with increasing numbers of workers, and to stop when the epochs stop getting faster. If the accelerator is still idle at that point, the limit is elsewhere (e.g. saturated CPUs or slow storage), not in the number of workers. We will run this test [later on this page](#data-loading-bottleneck).
+
+A cheaper test is to time the loading on its own: it needs no model and no accelerator, so it can run on our CPU nodes. It shows how fast the data pipeline gets as you add workers, but it cannot tell you how many workers a training needs, since no training step sets the pace at which the batches must arrive.
+
+I ran some measurements on my laptop (8 CPU cores, 16 threads) with the following script. The `timed_pass` function runs one warmup pass (which fills the system cache with the image files), then times a second pass. The workers are restarted at every pass (see [Worker lifetime](#worker-lifetime)), so the timed pass includes their startup:
 
 ```{.python filename="n_workers.py"}
 import time  # to time experiments
@@ -65,7 +69,7 @@ train = Subset(eurosat, idx["train"])
 
 
 def timed_pass(num_workers):
-    """Time one full pass over the training data at steady state."""
+    """Time one full pass over the training data."""
     loader = DataLoader(train, batch_size=64, num_workers=num_workers)
     for _ in loader:
         pass  # warmup
@@ -106,7 +110,7 @@ num_workers=8:   1.2 s
 num_workers=16:  0.8 s
 ```
 
-The benefit of additional workers is decreasing but hasn't quite flattened out yet, so on my system, I could use all my threads.
+The gains get smaller with each doubling, but loading is still faster with 16 workers than with 8. This doesn't mean that 16 workers would make a training faster: as we will see below, on my laptop, 4 workers already feed the GPU as fast as our small model consumes the batches.
 
 Let's test it on the cluster. The current training cluster contains 2 CPU nodes, each with 8 CPUs and 30 GB of RAM. First, save the script above as a Python file (e.g. with `nano n_workers.py`). If you launch it as is, you will get:
 
@@ -141,7 +145,7 @@ num_workers=4:   2.7 s
 num_workers=8:   1.8 s
 ```
 
-So you can see that we don't reach a plateau here either, and we would probably benefit from more CPUs (but we don't have them).
+Same picture here: loading is still faster with 8 workers than with 4. Whether more workers (or more CPUs) would make a training faster is something this test cannot tell: it depends on the time the model spends on each batch.
 
 ## Worker lifetime
 
@@ -164,7 +168,7 @@ train = Subset(eurosat, idx["train"])
 
 
 def timed_pass(num_workers):
-    """Time one full pass over the training data at steady state."""
+    """Time one full pass over the training data."""
     loader = DataLoader(
         train,
         batch_size=64,
@@ -188,7 +192,7 @@ if __name__ == "__main__":
         print(f"num_workers={w}: {timed_pass(w):5.1f} s")
 ```
 
-This is what I got:
+With `persistent_workers=False`, the workers are shut down at the end of the warmup pass, so the timed pass includes the cost of starting a new set. With `persistent_workers=True`, the timed pass reuses the workers of the warmup pass. This is what I got:
 
 ```
 num_workers=0:   6.1 s
