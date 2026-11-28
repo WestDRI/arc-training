@@ -70,11 +70,7 @@ def main():
     train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
     val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
 
-    loader_kwargs = {
-        "batch_size": 64,
-        "num_workers": 8,
-        "pin_memory": torch.accelerator.is_available(),
-    }
+    loader_kwargs = {"batch_size": 64}
     train_loader = DataLoader(
         train,
         shuffle=True,
