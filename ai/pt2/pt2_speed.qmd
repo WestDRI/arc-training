@@ -9,9 +9,9 @@ The training loop of the previous section is complete, but it runs exactly as wr
 
 :::
 
-## Setup
-
 ```{python}
+#| echo: false
+
 import os
 import time  # to time epochs
 from pathlib import Path
@@ -23,30 +23,16 @@ from torch.utils.data import DataLoader, Subset
 from torchvision.datasets import EuroSAT
 from torchvision.models import resnet18
 from torchvision.transforms import v2 as T
-```
 
-```{python}
 device = (
     torch.accelerator.current_accelerator()
     if torch.accelerator.is_available()
     else torch.device("cpu")
 )
 torch.manual_seed(42)
-print(f"Torch version: {torch.__version__}\nDevice: {device}")
-```
 
-The data pipeline is [the canonical one of the course](pt2_augmentation.qmd): training transforms with augmentation, batches of 64, 8 workers. Only the training loader is needed here:
-
-```{python}
-#| echo: false
 root = Path("data")
-```
 
-```{.python}
-root = Path("/project/def-sponsor00/data")
-```
-
-```{python}
 IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 
 train_tf = T.Compose(
@@ -68,12 +54,7 @@ train_loader = DataLoader(
     num_workers=8,
     pin_memory=torch.accelerator.is_available(),
 )
-print(len(train_loader), "batches")
-```
 
-We will use the same [small CNN](pt2_training.qmd#a-deliberately-small-model) we used earlier, with its loss and optimizer. This page only times training steps, so the metrics, the schedule, and the early stopping are left out:
-
-```{python}
 class Net(nn.Module):
     """A small CNN for 64x64 images and 10 classes."""
 
@@ -100,8 +81,11 @@ class Net(nn.Module):
 model = Net().to(device)
 loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
-print("Parameters:", sum(p.numel() for p in model.parameters()))
 ```
+
+## Our workflow
+
+First, let's look at the code to understand it (without running it), then let's wrap it up in a script and test it. The outputs displayed on this page are those run on my laptop.
 
 ## A baseline epoch
 
@@ -120,9 +104,7 @@ def timed_epoch(m):
         optimizer.step()
     torch.accelerator.synchronize()
     return time.perf_counter() - t0
-```
 
-```{python}
 timed_epoch(model)  # warmup
 print(f"Eager: {timed_epoch(model):4.1f} s")
 ```
@@ -146,16 +128,8 @@ t0 = time.perf_counter()
 timed_epoch(compiled)  # first call: compiles
 torch.accelerator.synchronize()
 print(f"First epoch (with compilation): {time.perf_counter() - t0:4.1f} s")
-```
-
-```{python}
 print(f"Compiled, steady state: {timed_epoch(compiled):4.1f} s")
 ```
-
-Two things to read in these numbers:
-
-- The first epoch pays a one-time compilation cost—typically tens of seconds for a model this size. The compiled artifacts are cached on disk (under [Triton]{.codelike}'s cache directory), so a later process that compiles the same graph starts faster.
-- From the second epoch on, the compiled model runs the same training step faster than eager. How much faster varies a lot: our CNN interleaves convolutions with small elementwise operations, and fusing those helps, but the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn). Models with more Python-level overhead (e.g. transformers) see larger gains.
 
 :::{.note}
 
@@ -176,6 +150,171 @@ A graph is compiled for the shapes it sees. Our training loader yields batches o
 :::
 
 `torch.compile` also takes a `mode` argument: the default balances compile time against speed, while `mode="max-autotune"` lets the compiler try more kernel variants at the cost of longer compilation. For a loop that runs for hours, a few extra minutes of compilation are a good trade.
+
+## Test run
+
+Now, let's wrap this in a script:
+
+:::{.callout-note collapse="true"}
+
+## train_faster.py
+
+```{.python}
+import os
+import time  # to time epochs
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.profiler import ProfilerActivity, profile
+from torch.utils.data import DataLoader, Subset
+from torchvision.datasets import EuroSAT
+from torchvision.models import resnet18
+from torchvision.transforms import v2 as T
+
+
+class Net(nn.Module):
+    """A small CNN for 64x64 images and 10 classes."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # 3 conv blocks: each doubles the channels; the first two halve the image
+            nn.Conv2d(3, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 64 -> 32
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 32 -> 16
+            nn.Conv2d(64, 128, 3, padding=1),
+            nn.ReLU(),  # 16 -> 16
+            nn.AdaptiveAvgPool2d(1),  # one value per channel: 128 features
+            nn.Flatten(),
+            nn.Linear(128, 10),  # one score per class
+        )
+
+    def forward(self, x):
+        return self.layers(x)
+
+
+def main():
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
+    print(f"Torch version: {torch.__version__}\nDevice: {device}")
+
+    root = Path("/project/def-sponsor00/data")
+    IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+    torch.manual_seed(42)
+
+    train_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.RandomHorizontalFlip(),
+            T.RandomVerticalFlip(),
+            T.RandomRotation(90),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+
+    idx = torch.load(root / "split.pt", weights_only=True)
+    train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+
+    loader_kwargs = {
+        "batch_size": 64,
+        "num_workers": 3,
+        "persistent_workers": True,
+        "prefetch_factor": 3,
+        "pin_memory": torch.accelerator.is_available(),
+    }
+    train_loader = DataLoader(
+        train,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(42),
+        **loader_kwargs,
+    )
+    print(f"Train batches: {len(train_loader)}")
+
+    model = Net().to(device)
+    print("Parameters:", sum(p.numel() for p in model.parameters()))
+
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+
+    def timed_epoch(m):
+        """Run one epoch of bare training steps on model m, return seconds."""
+        t0 = time.perf_counter()
+        for x, y in train_loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            optimizer.zero_grad()
+            loss = loss_fn(m(x), y)
+            loss.backward()
+            optimizer.step()
+        torch.accelerator.synchronize()
+        return time.perf_counter() - t0
+
+    timed_epoch(model)  # warmup
+    print(f"Eager: {timed_epoch(model):4.1f} s")
+
+    compiled = torch.compile(model)
+
+    t0 = time.perf_counter()
+    timed_epoch(compiled)  # first call: compiles
+    torch.accelerator.synchronize()
+    print(f"First epoch (with compilation): {time.perf_counter() - t0:4.1f} s")
+
+    print(f"Compiled, steady state: {timed_epoch(compiled):4.1f} s")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+:::
+
+Then run with:
+
+```{.bash}
+srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python train_faster.py
+```
+
+## Results
+
+This is what I got on the cluster:
+
+```
+Torch version: 2.14.1
+Device: cuda
+Train batches: 338
+Parameters: 94538
+W1129 [...] Not enough SMs to use max_autotune_gemm mode
+[Some triton warnings]
+Eager:  9.6 s
+First epoch (with compilation): 36.2 s
+Compiled, steady state:  9.8 s
+```
+
+Adapting the loader arguments to my hardware as usual, this is what I got on my machine:
+
+```
+Torch version: 2.13.0+cu130
+Device: cuda
+Train batches: 338
+Parameters: 94538
+Eager:  2.9 s
+W1129 [...] Not enough SMs to use max_autotune_gemm mode
+First epoch (with compilation): 14.3 s
+Compiled, steady state:  2.9 s
+```
+
+Two things to read in these numbers:
+
+- The first epoch pays a one-time compilation cost—typically tens of seconds for a model this size. The compiled artifacts are cached on disk (under [Triton]{.codelike}'s cache directory), so a later process that compiles the same graph starts faster.
+- From the second epoch on, one would have hoped that the compiled model would run the same training step faster than eager, however, with our CNN the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn) and we see no again. Models with more Python-level overhead (e.g. transformers) do see large speedups from compilation.
 
 ## TensorFloat-32 (TF32)
 
@@ -317,41 +456,3 @@ In the order that pays off the soonest:
 4. **More hardware**: when one GPU is genuinely not enough, use multiple GPUs as we will see later.
 
 Measure between each of these steps: the profiler for compute, epoch times for the big picture.
-
-::::{.exo}
-
-:::{.yourturn}
-
-Your turn:
-
-:::
-
-Wrap the code on this page in a script and launch a job on the cluster.
-
-::::
-
-<!-- ::::{.exo} -->
-
-<!-- :::{.yourturn} -->
-
-<!-- Your turn: -->
-
-<!-- ::: -->
-
-<!-- Compile with `mode="max-autotune"` and compare the steady-state epoch time with the default mode. Then add `drop_last=True` to the training loader and check that the recompilation for the small final batch disappears from the first epoch. -->
-
-<!-- - Hint: `max-autotune` compiles for noticeably longer; watch the first epoch's total time versus the second. -->
-
-<!-- <\!-- ```{python} -\-> -->
-<!-- <\!-- compiled_mt = torch.compile(model, mode="max-autotune") -\-> -->
-<!-- <\!-- timed_epoch(compiled_mt)  # compilation + epoch -\-> -->
-<!-- <\!-- print(f"max-autotune, steady state: {timed_epoch(compiled_mt):4.1f} s") -\-> -->
-<!-- <\!-- ``` -\-> -->
-
-<!-- <\!-- Expect max-autotune to trade a much longer first epoch for a -\-> -->
-<!-- <\!-- modest additional gain: worth it for long runs, not for our -\-> -->
-<!-- <\!-- 15-epoch loop. With drop_last=True, the first epoch still -\-> -->
-<!-- <\!-- compiles, but only once: the second compilation for the -\-> -->
-<!-- <\!-- 32-image final batch is gone. -\-> -->
-
-<!-- :::: -->
