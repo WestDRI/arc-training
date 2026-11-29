@@ -181,6 +181,80 @@ python -m pip install --no-index torch torchvision timm torchmetrics datasets sa
 
 :::
 
+## Running code on the clusters
+
+### Login vs compute nodes
+
+When you `ssh` into a cluster, you land on a *login node*: a shared machine for editing files, compiling scripts, moving data, and submitting work. [Never run anything compute-intensive there]{.emph}: hundreds of other researchers are also using it and you would stall everybody's work.
+
+Actual computing happens on *compute nodes*, and you reach them via [Slurm](https://en.wikipedia.org/wiki/Slurm_Workload_Manager), the job scheduler: either an *interactive job* (a shell on a node, for developing and testing) or a *batch job* (a script that runs unattended, for real work).
+
+### Interactive jobs
+
+For testing and developing code, ask Slurm for a node with one GPU:
+
+```{.bash}
+salloc --account=def-<account> --gpus-per-node=<model>:1 --cpus-per-task=4 --mem=16G --time=0:30:0
+```
+
+The allocation ends at `--time` or when you exit the shell (`exit` or `Ctrl+d`). While you hold it, nobody else can use those resources: release it when done.
+
+### Batch jobs
+
+Once a script works, run it unattended. Write the job script:
+
+```{.bash filename="job.sh"}
+#!/bin/bash
+#SBATCH --job-name=eurosat-cnn       # name shown by sq
+#SBATCH --account=def-<account>      # allocation to charge
+#SBATCH --time=1:00:00               # max walltime (D-HH:MM or HH:MM:SS)
+#SBATCH --cpus-per-task=4            # cores (our 4 DataLoader workers)
+#SBATCH --gpus-per-node=<model>:1    # one GPU
+#SBATCH --mem=16G                    # memory per node
+#SBATCH --output=%x_%j.out           # stdout file (%x: job name, %j: job id)
+
+# stage the data onto the node's local disk (deleted when the job ends)
+mkdir $SLURM_TMPDIR/data
+tar xf ~/projects/def-<user>/data.tar -C $SLURM_TMPDIR/data --strip-components=1
+
+# environment + run
+module load StdEnv/2026 python/3.14.7 arrow/26.0.0 ipykernel/2026b
+source .venv/bin/activate
+python train.py --epochs 15 --data $SLURM_TMPDIR/data
+
+# keep the checkpoint
+cp $SLURM_TMPDIR/data/best_script.pt ~/projects/def-<user>/
+```
+
+Submit it, watch it, and check its efficiency afterwards:
+
+```{.bash}
+cd </dir/containing/job.sh>
+sbatch job.sh
+sq            # R: running, PD: pending, nothing: finished
+scancel <jobid>
+seff <jobid>  # after it ran: GPU/memory utilization vs requested
+```
+
+:::{.note}
+
+`$SLURM_TMPDIR` is scratch space on the compute node itself. Reading the 27,000 images from it is much faster than from the network filesystem, which is the second reason (after the small-files tax) we extract the tar there. Anything in it is deleted when the job ends: the last line copies the checkpoint back out.
+
+:::
+
+### Resuming from a checkpoint
+
+Long jobs should checkpoint often enough that an outage costs at most a few hours (on Alliance clusters, at least once every 24 hours). `train.py` already saves the optimizer state next to the model weights; a resume is then three lines before the loop:
+
+```{.python}
+ckpt = torch.load(out, weights_only=True)
+model.load_state_dict(ckpt["model"])
+optimizer.load_state_dict(ckpt["optimizer"])
+start_epoch = ckpt["epoch"] + 1
+```
+
+Reload the optimizer as well as the model: AdamW's per-parameter moments are part of the learned state, and a resumed run without them lurches before recovering. If you resume often, teach `fit()` to start its epoch counter and its schedule at `start_epoch` rather than 1.
+
 ## Moving to the cluster
 
 If you prototyped your project locally and want to move it to an Alliance cluster to run it at scale, here are some tips.
