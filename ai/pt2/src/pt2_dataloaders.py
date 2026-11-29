@@ -39,9 +39,7 @@ def one_pass(dataset, num_workers):
 
 def second_epoch_cost(dataset, persistent):
     """Cost of the first batch of epoch 2 (worker restart or reuse)."""
-    loader = DataLoader(
-        dataset, batch_size=64, num_workers=4, persistent_workers=persistent
-    )
+    loader = DataLoader(dataset, batch_size=64, num_workers=4, persistent_workers=True)
     it = iter(loader)  # epoch 1: spawn workers
     next(it)  # first batch (decode + transform)
     del it  # end of epoch 1: workers die (or persist)
