@@ -7,11 +7,27 @@ mermaid:
 
 :::{.def}
 
-DataLoaders can handle multiple workers to load and transform data in parallel.
+There are many ways to improve training, but you should first identify what is slowing things down.
 
-In this section, we start launching batch jobs to do this efficiently.
+The bottleneck can be caused by data loading. When that is the case, the best way to improve timing is to load and transform the data in parallel using multiple CPUs (DataLoaders can handle multiple workers). But how many should you use? Other options involve keeping the workers alive, prefetching, or pinning memory.
+
+In this section, we run 2 epochs of our training loop to test a number of loading configurations.
 
 :::
+
+:::{.info}
+
+So far, we have worked on a single CPU and JupyterHub was thus a suitable option: it is convenient to display images directly and run snippets of code, and it is OK to request one CPU for extended periods of time.
+
+Now we are about to start using GPUs and multiple CPUs. Having GPUs sit idle while you work on a Jupyter notebook is not an efficient use of this high-demand and limited hardware. It is thus time to move to a resource-efficient workflow: batch jobs with the [Slurm](https://en.wikipedia.org/wiki/Slurm_Workload_Manager) scheduler.
+
+:::
+
+## Data loading bottleneck
+
+How do you diagnose an accelerator-starved run?
+
+The classic symptom is an accelerator that alternates between busy and idle: [watch the `GPU-Util` column of `nvidia-smi` while training](pt2_gpu.qmd) or check epoch times against a rough estimate of pure compute.
 
 ## Worker processes
 
@@ -46,174 +62,232 @@ Obviously, workers beyond your CPU count are wasted. But you shouldn't necessari
 
 4 is a reasonable default, but ideally, you want to run tests to find the optimum value.
 
-The optimum depends on the balance between two times: the time the workers need to prepare a batch and the time the rest of the training loop needs to consume it. Once the workers keep up with the loop, additional workers bring nothing. So the meaningful test is to time epochs of the real training loop with increasing numbers of workers, and to stop when the epochs stop getting faster. If the accelerator is still idle at that point, the limit is elsewhere (e.g. saturated CPUs or slow storage), not in the number of workers. We will run this test [later on this page](#data-loading-bottleneck).
+The optimum depends on the balance between:
 
-A cheaper test is to time the loading on its own: it needs no model and no accelerator, so it can run on our CPU nodes. It shows how fast the data pipeline gets as you add workers, but it cannot tell you how many workers a training needs, since no training step sets the pace at which the batches must arrive.
+- the time the workers need to prepare a batch,
+- the time the rest of the training loop needs to consume it.
 
-I ran some measurements on my laptop (8 CPU cores, 16 threads) with the following script. The `timed_pass` function runs one warmup pass (which fills the system cache with the image files), then times a second pass. The workers are restarted at every pass (see [Worker lifetime](#worker-lifetime)), so the timed pass includes their startup:
+Once the workers keep up with the loop, additional workers don't bring anything. So the meaningful test is to time epochs of the real training loop with increasing numbers of workers, and to stop when the epochs stop getting faster. If the accelerator is still idle at that point, the limit is elsewhere (e.g. saturated CPUs or slow storage), not in the number of workers.
 
-```{.python filename="n_workers.py"}
-import time  # to time experiments
+Let's create a simpler version of [train.py]{.codelike} (let's call it [bottleneck.py]{.codelike}) which trains the model for two epochs and play with data loading configurations:
+
+```{.bash}
+nano bottleneck.py
+```
+
+:::{.callout-note collapse="true"}
+
+## Full script
+
+```{.python filename="bottleneck.py"}
+import math  # for the cosine schedule
+import time  # to time epochs
 from pathlib import Path
 
 import torch
+from torch import nn
 from torch.utils.data import DataLoader, Subset
+from torchmetrics import MeanMetric
+from torchmetrics.classification import MulticlassAccuracy
 from torchvision.datasets import EuroSAT
 from torchvision.transforms import v2 as T
 
-to_tensor = T.Compose([T.ToImage(), T.ToDtype(torch.float32, scale=True)])
-root = Path("/project/def-sponsor00/data")
-eurosat = EuroSAT(root=root, transform=to_tensor)
-idx = torch.load(root / "split.pt", weights_only=True)
-train = Subset(eurosat, idx["train"])
+
+class Net(nn.Module):
+    """A small CNN for 64x64 images and 10 classes."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # 3 conv blocks: each doubles the channels; the first two halve the image
+            nn.Conv2d(3, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 64 -> 32
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 32 -> 16
+            nn.Conv2d(64, 128, 3, padding=1),
+            nn.ReLU(),  # 16 -> 16
+            nn.AdaptiveAvgPool2d(1),  # one value per channel: 128 features
+            nn.Flatten(),
+            nn.Linear(128, 10),  # one score per class
+        )
+
+    def forward(self, x):
+        return self.layers(x)
 
 
-def timed_pass(num_workers):
-    """Time one full pass over the training data."""
-    loader = DataLoader(train, batch_size=64, num_workers=num_workers)
-    for _ in loader:
-        pass  # warmup
-    t0 = time.perf_counter()
-    n = 0
-    for _, labels in loader:
-        n += labels.numel()
-    dt = time.perf_counter() - t0
-    del loader  # shuts the workers down
-    assert n == len(train)
-    return dt
+def main():
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
+
+    root = Path("data")
+    IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+    torch.manual_seed(42)
+
+    train_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.RandomHorizontalFlip(),
+            T.RandomVerticalFlip(),
+            T.RandomRotation(90),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+
+    idx = torch.load(root / "split.pt", weights_only=True)
+    train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+    model = Net().to(device)
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+
+    for num_workers in (0, 2, 3):
+        loader = DataLoader(
+            train,
+            batch_size=64,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(42),
+            num_workers=num_workers,
+        )
+        for epoch in range(2):  # warmup, then the timed epoch
+            t0 = time.perf_counter()
+            for x, y in loader:
+                x = x.to(device, non_blocking=True)
+                y = y.to(device, non_blocking=True)
+                loss = loss_fn(model(x), y)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+            if epoch:
+                print(
+                    f"num_workers={num_workers}: {time.perf_counter() - t0:5.1f} s/epoch"
+                )
 
 
 if __name__ == "__main__":
-    for w in (0, 2, 4, 8, 16):
-        print(f"num_workers={w}: {timed_pass(w):5.1f} s")
+    main()
 ```
-
-:::{.notenoit}
-
-In a Python script, code that creates DataLoaders with workers must sit under the main guard:
-
-```python
-if __name__ == "__main__":
-```
-
-Without it, worker startup re-imports your script: module-level code runs again and the run crashes with a `RuntimeError`. Jupyter notebook cells are immune: an interactive `__main__` cannot be re-imported.
 
 :::
 
-On my laptop, one pass over the 21,600 training images took about 6 s in the main process, and less than 1 s with 16 workers.
+:::{.note}
 
-```
-num_workers=0:   6.1 s
-num_workers=2:   3.6 s
-num_workers=4:   1.9 s
-num_workers=8:   1.2 s
-num_workers=16:  0.8 s
-```
+Ideally, you want to use more CPUs and run the test on, for instance, 2, 4, 8, and 16 workers. Unfortunately, our training cluster's GPU node only has 3 CPUs, so this is all we can test here.
 
-The gains get smaller with each doubling, but loading is still faster with 16 workers than with 8. This doesn't mean that 16 workers would make a training faster: as we will see below, on my laptop, 4 workers already feed the GPU as fast as our small model consumes the batches.
+:::
 
-Let's test it on the cluster. The current training cluster contains 2 CPU nodes, each with 8 CPUs and 30 GB of RAM. First, save the script above as a Python file (e.g. with `nano n_workers.py`). If you launch it as is, you will get:
+## Running the script
 
-```
-UserWarning: This DataLoader will create 16 worker processes in total. Our suggested max
-number of worker in current system is 8, which is smaller than what this DataLoader is
-going to create. Please be aware that excessive worker creation might get DataLoader
-running slow or even freeze, lower the worker number to avoid potential slowness/freeze
-if necessary.
-```
-
-This makes sense, since you would be trying to launch 16 workers on 8 CPUs. So edit the script first to remove the 16-worker run, then run it with:
+To launch this script, we can use:
 
 ```{.bash}
-srun --mem-per-cpu=3600 --cpus-per-task=8 python n_workers.py
+srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python bottleneck.py
 ```
 
 :::{.note}
 
-- Because we only have 2 compute nodes, only 2 people can run this at a time, so this might take some time. Not everybody has to run it though.
-
-- Normally, batch jobs are launched with `sbatch`, but `srun` is convenient here because the jobs are extremely short and we can see immediately when the job has finished running, without having to run `sq` repeatedly to check on them.
+`--mem` is the memory requested for all the CPUs of the job (3 here), not per CPU. Let's thus roughly triple the memory we were asking for per CPU on the CPU nodes.
 
 :::
 
-This is what I got:
+:::{.notenoit}
+
+Remember that we are using `srun` here because the jobs are very short and we want to be notified and get the results as soon as they become available. On a production cluster, for a normal job, you would create a batch script:
+
+```{.bash filename="bottleneck.sh"}
+#!/bin/bash
+#SBATCH --account=def-<user>
+#SBATCH --gpus-per-node=h100:1    # or whatever GPU type you want
+#SBATCH --cpus-per-task=3         # CPU cores
+#SBATCH --mem=10000               # memory per node
+#SBATCH --time=0-03:00
+python bottleneck.py
+```
+
+Then you would launch the job with:
+
+```{.bash}
+sbatch bottleneck.sh
+```
+
+You would then monitor it with `sq`, `seff`, etc.
+
+:::
+
+:::{.note}
+
+Because we only have 2 GPU nodes, only 2 people can run this at a time (and it takes a while), so maybe not everybody should run it.
+
+:::
+
+## Results
+
+This is what I got on a previous run on the training cluster:
 
 ```
-num_workers=0:   9.5 s
-num_workers=2:   5.5 s
-num_workers=4:   2.7 s
-num_workers=8:   1.8 s
+num_workers=0:  30.5 s/epoch
+num_workers=2:  20.5 s/epoch
+num_workers=3:  10.3 s/epoch
 ```
 
-Same picture here: loading is still faster with 8 workers than with 4. Whether more workers (or more CPUs) would make a training faster is something this test cannot tell: it depends on the time the model spends on each batch.
+On my laptop (8 CPU cores, 16 threads), I tested the script using `for num_workers in (0, 2, 4, 8, 16):` and got the following results:
+
+```
+num_workers=0:  18.9 s/epoch
+num_workers=2:   9.5 s/epoch
+num_workers=4:   5.2 s/epoch
+num_workers=8:   3.4 s/epoch
+num_workers=16:  3.4 s/epoch
+```
+
+These numbers show that, on the training cluster, we should keep increasing the number of workers (we just don't have the hardware). On my laptop however, going from 8 to 16 workers didn't bring anything: with this model, 8 workers already feed the GPU as fast as it consumes.
+
+These ratios are specific to our small model: a larger model computes longer per batch, so it needs fewer workers to stay busy.
 
 ## Worker lifetime
 
-Workers are spawned when iteration starts and die when the iterator is exhausted, so a fresh set is spawned at every epoch. `persistent_workers=True` keeps them alive across epochs. Does it matter in our situation? Let's test it:
+Workers are spawned when iteration starts and die when the iterator is exhausted, so a fresh set is spawned at every epoch. `persistent_workers=True` keeps them alive across epochs. Does it matter in our situation? Let's test it.
 
-```{.python filename="n_persistent_workers.py"}
-import time  # to time experiments
-from pathlib import Path
+Edit the [bottleneck.py]{.codelike} file to have:
 
-import torch
-from torch.utils.data import DataLoader, Subset
-from torchvision.datasets import EuroSAT
-from torchvision.transforms import v2 as T
-
-to_tensor = T.Compose([T.ToImage(), T.ToDtype(torch.float32, scale=True)])
-root = Path("/project/def-sponsor00/data")
-eurosat = EuroSAT(root=root, transform=to_tensor)
-idx = torch.load(root / "split.pt", weights_only=True)
-train = Subset(eurosat, idx["train"])
-
-
-def timed_pass(num_workers):
-    """Time one full pass over the training data."""
-    loader = DataLoader(
-        train,
-        batch_size=64,
-        num_workers=num_workers,
-        persistent_workers=num_workers > 0,  # keeps workers alive
-    )
-    for _ in loader:
-        pass  # warmup
-    t0 = time.perf_counter()
-    n = 0
-    for _, labels in loader:
-        n += labels.numel()
-    dt = time.perf_counter() - t0
-    del loader  # shuts the workers down
-    assert n == len(train)
-    return dt
-
-
-if __name__ == "__main__":
-    for w in (0, 2, 4, 8, 16):
-        print(f"num_workers={w}: {timed_pass(w):5.1f} s")
+```{.python filename="bottleneck.py"}
+...
+    for num_workers in (0, 2, 3):
+        loader = DataLoader(
+            train,
+            batch_size=64,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(42),
+            num_workers=num_workers,
+            # This is the new line:
+            persistent_workers=num_workers > 0,
+        )
+        ...
 ```
 
-With `persistent_workers=False`, the workers are shut down at the end of the warmup pass, so the timed pass includes the cost of starting a new set. With `persistent_workers=True`, the timed pass reuses the workers of the warmup pass. This is what I got:
+With `persistent_workers=False`, the workers are shut down at the end of the warmup pass, so the timed pass includes the cost of starting a new set. With `persistent_workers=True`, the timed pass reuses the workers of the warmup pass. This is what I got on the cluster:
 
 ```
-num_workers=0:   6.1 s
-num_workers=2:   3.7 s
-num_workers=4:   2.0 s
-num_workers=8:   1.4 s
-num_workers=16:  1.2 s
+num_workers=0:  26.6 s/epoch
+num_workers=2:  17.2 s/epoch
+num_workers=3:  10.3 s/epoch
 ```
 
-And on the training cluster:
-
 ```
-num_workers=0:   9.7 s
-num_workers=2:   6.3 s
-num_workers=4:   2.7 s
-num_workers=8:   1.9 s
+num_workers=0:  18.6 s/epoch
+num_workers=2:   9.2 s/epoch
+num_workers=4:   4.9 s/epoch
+num_workers=8:   3.0 s/epoch
+num_workers=16:  3.0 s/epoch
 ```
 
-We get very much the same timings. In addition, idle workers hold RAM between epochs, and the dataset must not change while the workers are alive. In our situation, it isn't worth it.
+We got a slight improvement. The trade-off is that idle workers hold RAM between epochs, and the dataset must not change while the workers are alive.
 
-In many cases, it will make multi-epoch training loops more efficient, so whenever you use `num_workers > 0` on static datasets for multiple epochs, you should consider it. On Linux (my system and the cluster), Python 3.14 launches them with `forkserver`, which is efficient. On Windows and macOS, they are started by the much slower `spawn`, so avoiding multiple launches by keeping your workers alive is likely to make a big difference there.
+In most cases, it will make multi-epoch training loops more efficient, so whenever you use `num_workers > 0` on static datasets for multiple epochs, you should consider it. On Linux (my system and the cluster), Python 3.14 launches them with `forkserver`, which is efficient. On Windows and macOS, they are started by the much slower `spawn`, so avoiding multiple launches by keeping your workers alive is likely to make a big difference there.
 
 Situations in which you should not consider this option include:
 
@@ -224,10 +298,39 @@ Situations in which you should not consider this option include:
 
 ## Prefetching
 
-Each worker prepares `prefetch_factor` batches (2 by default) ahead of the one being consumed, so up to `num_workers × prefetch_factor` batches sit in the queue. With fast storage and cheap transforms, the default is plenty. Raise it when the storage is slow (e.g. a network filesystem) or the transforms are expensive, so that occasional slow reads get absorbed by the queue rather than stalling the accelerator. It costs buffer RAM and only takes effect with `num_workers > 0`:
+Each worker prepares `prefetch_factor` batches (2 by default) ahead of the one being consumed, so up to `num_workers × prefetch_factor` batches sit in the queue. With fast storage and cheap transforms, the default is plenty. Raise it when the storage is slow (e.g. a network filesystem) or the transforms are expensive, so that occasional slow reads get absorbed by the queue rather than stalling the accelerator. It costs buffer RAM and only works with `num_workers > 0`:
 
-```{.python}
-loader = DataLoader(train, batch_size=64, num_workers=8, prefetch_factor=4)
+Edit the [bottleneck.py]{.codelike} file to now have:
+
+```{.python filename="bottleneck.py"}
+...
+    for num_workers in (2, 3):  # notice that we removed 0 here
+        loader = DataLoader(
+            train,
+            batch_size=64,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(42),
+            num_workers=num_workers,
+            persistent_workers=num_workers > 0,  # keeps workers alive
+            # This is the new line:
+            prefetch_factor=3,
+        )
+...
+```
+
+This is what I got on the cluster (slight improvement):
+
+```
+num_workers=2:  18.9 s/epoch
+num_workers=3:   9.6 s/epoch
+```
+
+And on my laptop (no improvement):
+
+```
+num_workers=2:   9.1 s/epoch
+num_workers=4:   4.9 s/epoch
+num_workers=8:   3.1 s/epoch
 ```
 
 ## Pinned memory
@@ -238,6 +341,40 @@ Transfers to the accelerator from *pinned* (page-locked) memory are faster and c
 
 With `pin_memory=True`, the DataLoader copies each batch into pinned memory for you.
 
+Edit the [bottleneck.py]{.codelike} file to now have:
+
+```{.python filename="bottleneck.py"}
+...
+    for num_workers in (2, 3):
+        loader = DataLoader(
+            train,
+            batch_size=64,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(42),
+            num_workers=num_workers,
+            persistent_workers=num_workers > 0,  # keeps workers alive
+            prefetch_factor=3,
+            # This is the new line:
+            pin_memory=True,
+        )
+...
+```
+
+Results on the cluster (no improvement):
+
+```
+num_workers=2:  22.6 s/epoch
+num_workers=3:   9.8 s/epoch
+```
+
+On my laptop (slight improvement):
+
+```
+num_workers=2:   9.2 s/epoch
+num_workers=4:   4.9 s/epoch
+num_workers=8:   2.8 s/epoch
+```
+
 Here is the time of one host-to-device copy, measured on my laptop GPU for our batch shape (64, 3, 64, 64) in [float32]{.codelike} (3 MiB) and for a batch 8 times larger (24 MiB):
 
 ```
@@ -247,65 +384,32 @@ batch 512:  pageable 6250 µs  pinned 3933 µs
 
 That is only a few percent at our batch size and about 40% for the larger one: the gain is small, but it has few downsides. The caveat is that pinned memory cannot be swapped, so pin batches, but not full datasets.
 
-## Data loading bottleneck
+## Summary
 
-How do you diagnose an accelerator-starved run?
+When a run is accelerator-starved, tune in this order:
 
-The classic symptom is an accelerator that alternates between busy and idle: watch the `GPU-Util` column of `nvidia-smi` while training (see our [GPU notes](../gpu_intro.qmd)) or check epoch times against a rough estimate of pure compute.
+- more workers first,
+- then `prefetch_factor`,
+- then `pin_memory`.
 
-I trained a small CNN that we will see later (about 95,000 parameters) on EuroSAT for two epochs per configuration on my laptop GPU (RTX 2060, 6 GiB):
+## The complete data pipeline
 
-```{.python}
-for num_workers in (0, 2, 4, 8):
-    loader = DataLoader(
-        train,
-        batch_size=64,
-        shuffle=True,
-        pin_memory=True,
-        num_workers=num_workers,
-        persistent_workers=num_workers > 0,
-    )
-    for epoch in range(2):  # warmup, then the timed epoch
-        t0 = time.perf_counter()
-        for x, y in loader:
-            x = x.to(device, non_blocking=True)
-            y = y.to(device, non_blocking=True)
-            loss = loss_fn(model(x), y)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-        if epoch:  # mean_util: average of the nvidia-smi samples
-            print(
-                f"num_workers={num_workers}: "
-                f"{time.perf_counter() - t0:5.1f} s/epoch, GPU util {mean_util:3.0f}%"
-            )
+The data side of the course is now complete: datasets with the right transform per split, loaders with the options measured earlier. Here is what it looks like:
+
+```{python}
+train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
+print(
+    f"Length of the training set: {len(train)}\nLength of the validation set: {len(val)}"
+)
 ```
 
-I sampled utilization with [`nvidia-smi`](../../python/gpu_clusters.qmd#logging-metrics) in a background thread and got the following results:
-
-```
-num_workers=0:  10.7 s/epoch, GPU util  31%
-num_workers=2:   5.2 s/epoch, GPU util  51%
-num_workers=4:   3.2 s/epoch, GPU util  85%
-num_workers=8:   3.1 s/epoch, GPU util  89%
-```
-
-These numbers show that:
-
-- With loading in the main process, the GPU did useful work 31% of the time: the rest was waiting for JPEG decoding. A pure loading pass took 8.1 s, longer than a compute-bound epoch.
-- Four workers hid loading under compute: epochs got 3.4× faster and utilization reached 85%.
-- Going from 4 to 8 workers bought almost nothing: with this model, 4 workers already feed the GPU as fast as it consumes.
-
-These ratios are specific to a small model on a laptop GPU. A larger model computes longer per batch, so it needs fewer workers to stay busy. When a run is accelerator-starved, tune in this order: more workers first, then `prefetch_factor`, then `pin_memory`.
-
-## Our final loaders
-
-Here are the loaders that we will use for the rest of the course:
-
-```{.python}
+```{python}
 loader_kwargs = {
     "batch_size": 64,
-    "num_workers": 8,
+    "num_workers": 3,
+    "persistent_workers": True,
+    "prefetch_factor": 3,
     "pin_memory": torch.accelerator.is_available(),
 }
 train_loader = DataLoader(train, shuffle=True, **loader_kwargs)
@@ -313,8 +417,20 @@ val_loader = DataLoader(val, **loader_kwargs)
 ```
 
 - Batches of 64: a good size for the small models of this course.
-- 8 workers each.
+- 3 persistent workers each.
 - Pinned memory when an accelerator is present.
 - Shuffling for training only.
 
 Batches of [float32]{.codelike} tensors in `[0, 1]` now flow from both splits.
+
+One training batch:
+
+```{python}
+images, labels = next(iter(train_loader))
+print(
+    f"Images batch shape: {images.shape}\nImages batch type: {images.dtype}\nMin, max image values: {images.min():.2f}, {images.max():.2f}"
+)
+print(f"First few labels: {labels[:8]}")
+```
+
+Augmented, normalized, shuffled batches of tensors now flow at steady state.

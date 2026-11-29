@@ -63,15 +63,16 @@ def main():
     loss_fn = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
 
-    for num_workers in (0, 2, 4, 8, 16):
+    for num_workers in (2, 4, 8):
         loader = DataLoader(
             train,
             batch_size=64,
             shuffle=True,
-            pin_memory=True,
             generator=torch.Generator().manual_seed(42),
             num_workers=num_workers,
             persistent_workers=num_workers > 0,  # keeps workers alive
+            prefetch_factor=4,
+            pin_memory=True,
         )
         for epoch in range(2):  # warmup, then the timed epoch
             t0 = time.perf_counter()

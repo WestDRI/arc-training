@@ -1,13 +1,13 @@
 ---
-title: A realistic training loop
+title: Model and hyperparameters
 author: Marie-Hélène Burle
 ---
 
 :::{.def}
 
-[The toy example](pt2_intro.qmd) early in this course trained a model with a bare five-line loop. Real training needs more: mixed precision, a learning-rate schedule, gradient clipping, proper metrics, early stopping, and checkpointing of the best model.
+[The toy example](pt2_intro.qmd) early in this course trained a model with a bare five-line loop. Real training needs more: mixed precision, a learning-rate scheduler, gradient clipping, proper metrics, early stopping, and checkpointing of the best model.
 
-In this section, we assemble all of it into a loop and run it on EuroSAT to train a small [convolutional neural network (CNN)](https://en.wikipedia.org/wiki/Convolutional_neural_network) from scratch.
+In this section, we assemble a small [convolutional neural network (CNN)](https://en.wikipedia.org/wiki/Convolutional_neural_network) and all the hyperparameters into a Python script.
 
 :::
 
@@ -78,11 +78,7 @@ idx = torch.load(root / "split.pt", weights_only=True)
 train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
 val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
 
-loader_kwargs = {
-    "batch_size": 64,
-    "num_workers": 8,
-    "pin_memory": torch.accelerator.is_available(),
-}
+loader_kwargs = {"batch_size": 64}
 train_loader = DataLoader(
     train, shuffle=True, generator=torch.Generator().manual_seed(42), **loader_kwargs
 )
@@ -127,7 +123,7 @@ model = Net().to(device)
 print("Parameters:", sum(p.numel() for p in model.parameters()))
 ```
 
-Roughly 95,000 parameters: the same small CNN that we used to measure GPU starvation [in the parallel loading section](pt2_parallel_loading.qmd#data-loading-bottleneck). It is deliberately modest. Trained from scratch, it will land on a mediocre baseline, and that is the point: it gives every later technique something to improve upon, and its epochs run in seconds even on small GPUs.
+The model contains roughly 95,000 parameters. It is deliberately modest. Trained from scratch, it will land on a mediocre baseline, and that is the point: it gives every later technique something to improve upon, and its epochs run in seconds even on small GPUs.
 
 ## Hyperparameters
 
@@ -146,7 +142,7 @@ The new ingredient is the schedule. A constant learning rate is a poor default: 
 - **Cosine decay**: afterwards, it anneals smoothly down to zero: large steps while the model is coarse, small steps while it refines.
 
 ```{python}
-max_epochs, patience, warmup = 15, 4, len(train_loader)  # warmup: 1 epoch
+max_epochs, warmup = 15, len(train_loader)  # warmup: 1 epoch
 total_steps = max_epochs * len(train_loader)
 
 
@@ -208,7 +204,7 @@ print(f"Use of mixed precision: {use_bf16}")
 
 :::
 
-Here is one epoch, the production version of [the toy loop](pt2_intro.qmd):
+Here is one epoch:
 
 ```{python}
 def train_epoch():
@@ -263,9 +259,13 @@ def evaluate():
 
 ## Early stopping
 
+Instead of stopping as soon as the validation loss goes up, one hyperparameter that can be set is **patience**: patience is the number of epochs the model should continue training after the validation loss goes up (usually 3 to 5). This allows the model to recover from temporary plateaus and avoids the problem of [double descent](https://en.wikipedia.org/wiki/Double_descent). Once that patience value is reached, you should use the checkpoint for the best validation loss (before the patience period) as your trained model. Let's set it at a value of 4.
+
 The last piece is the loop around the epochs. It keeps a history for plotting, saves a checkpoint whenever validation improves, and stops when it has not improved for `patience` epochs:
 
 ```{python}
+patience = 4
+
 def fit():
     history = {"train_loss": [], "val_loss": [], "val_acc": [], "lr": []}
     best_acc, best_epoch, wait = 0.0, 0, 0
@@ -302,34 +302,7 @@ def fit():
 - Why checkpoint at all? Validation metrics wobble from epoch to epoch, so the model at the last epoch is not necessarily the best one. The saved checkpoint is the one to keep and evaluate.
 - Early stopping ends the run when `wait` reaches `patience`: the model has stopped improving and further epochs are wasted compute (and, given enough of them, would slowly overfit).
 
-## The run
-
-```{python}
-history, best_epoch, best_acc = fit()
-```
-
-A few things to read in this output:
-
-- Each epoch takes a handful of seconds on this laptop GPU: the loop is cheap enough to experiment with.
-- The accuracy does not climb smoothly: it wobbles, and in our run it hovered in the mid-70s for a few epochs before jumping to about 79%. The patience of 4 gave the run room to wait out that plateau instead of stopping at the first non-improving epoch.
-- Improvements kept arriving late in the schedule. On longer schedules or bigger models, that is rarely the case, and early stopping is what saves you from babysitting a run that has plateaued.
-
-## Learning curves
-
-```{python}
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9, 3.5))
-epochs = range(1, len(history["train_loss"]) + 1)
-ax1.plot(epochs, history["train_loss"], label="train")
-ax1.plot(epochs, history["val_loss"], label="validation")
-ax1.set_xlabel("epoch")
-ax1.set_ylabel("cross-entropy loss")
-ax1.legend()
-ax2.plot(epochs, history["val_acc"])
-ax2.set_xlabel("epoch")
-ax2.set_ylabel("validation accuracy")
-```
-
-<br>The validation loss tracks the training loss closely: [augmentation](pt2_augmentation.qmd) is doing its job, and the model is not badly overfitting. It is simply running out of capacity: about one image in five is still misclassified. This is our mediocre baseline.
+Running `fit()` would now launch training and return `history`, `best_epoch`, and `best_acc`.
 
 ## The best checkpoint
 
@@ -348,19 +321,27 @@ print(f"Restored model: val loss {val_loss:.3f}, acc {val_acc:.1%}")
 
 ## Script
 
-Let's wrap all this code in a Python script so that we can test it on the cluster.
+Let's wrap all this code in a Python script called [train.py]{.codelike} so that we can test it on the cluster.
 
-There are a couple of changes we need to make to the code:
+There is something that we need to change though. In a Python script, code that creates DataLoaders with workers must sit under the main guard:
 
-- Earlier, we used the `if __name__ == "__main__":` guard directly above the for loop in which the loaders were launching multiple workers. This would not work here because the loops are now inside functions (`train_epoch()` and `evaluate()`) while `fit()` is called at the module level. The proper way to handle this is to bring the setup and the three functions inside a `main()` function and run it under the guard.
+```{.python}
+if __name__ == "__main__":
+```
 
-- The current training cluster has CPU nodes with 8 CPUs, so previously we could request 8 worker processes to load the data in parallel. For the first time, we will use a GPU node (we need that GPU for training). Unfortunately, the GPU nodes only have 3 CPUs. We should thus limit our `num_workers` to 3.
+Without it, worker startup re-imports your script: module-level code runs again and the run crashes with a `RuntimeError`. A standard way to handle this is to bring the setup and our three functions inside a `main()` function and run that that function under the guard.
+
+:::{.note}
+
+Jupyter notebook cells are immune to this which is why we didn't have to worry about this until now.
+
+:::
 
 :::{.callout-note collapse="true"}
 
 ## Full script
 
-```{.python filename="loop.py"}
+```{.python filename="train.py"}
 import math  # for the cosine schedule
 import time  # to time epochs
 from pathlib import Path
@@ -433,11 +414,7 @@ def main():
     train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
     val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
 
-    loader_kwargs = {
-        "batch_size": 64,
-        "num_workers": 3,
-        "pin_memory": torch.accelerator.is_available(),
-    }
+    loader_kwargs = {"batch_size": 64}
     train_loader = DataLoader(
         train,
         shuffle=True,
@@ -554,130 +531,3 @@ if __name__ == "__main__":
 ```
 
 :::
-
-To launch this script, we can use:
-
-```{.bash}
-srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python loop.py
-```
-
-:::{.note}
-
-`--mem` is the memory requested for all the CPUs of the job (3 here), not per CPU. Let's thus roughly triple the memory we were asking for per CPU on the CPU nodes.
-
-:::
-
-When I ran it on the training cluster earlier, I got the following:
-
-```
-Torch version: 2.14.1
-Device: cuda
-Train batches: 338
-Val batches: 85
-Parameters: 94538
-Warmup: 338 steps
-Total: 5070 steps
-Accuracy: 1.0
-Use of mixed precision: True
-epoch  1  train 1.696  val 1.273  acc 52.5%  lr 1.00e-03  152.8 s *
-epoch  2  train 1.122  val 1.067  acc 64.1%  lr 9.87e-04  12.2 s *
-epoch  3  train 0.914  val 0.964  acc 64.8%  lr 9.50e-04  10.3 s *
-epoch  4  train 0.807  val 0.808  acc 71.6%  lr 8.91e-04  10.5 s *
-epoch  5  train 0.733  val 0.794  acc 71.7%  lr 8.12e-04  10.5 s *
-epoch  6  train 0.699  val 0.732  acc 73.6%  lr 7.17e-04  10.4 s *
-epoch  7  train 0.657  val 0.641  acc 76.8%  lr 6.11e-04  10.4 s *
-epoch  8  train 0.623  val 0.581  acc 78.5%  lr 5.00e-04  10.5 s *
-epoch  9  train 0.594  val 0.623  acc 76.7%  lr 3.89e-04  10.0 s
-epoch 10  train 0.581  val 0.598  acc 79.0%  lr 2.83e-04  10.2 s *
-epoch 11  train 0.554  val 0.551  acc 79.8%  lr 1.88e-04  10.4 s *
-epoch 12  train 0.538  val 0.557  acc 79.4%  lr 1.09e-04  10.3 s
-epoch 13  train 0.525  val 0.552  acc 79.9%  lr 4.95e-05  10.3 s *
-epoch 14  train 0.515  val 0.543  acc 80.6%  lr 1.25e-05  10.3 s *
-epoch 15  train 0.512  val 0.543  acc 80.7%  lr 0.00e+00  10.1 s *
-Best epoch: 15 (val acc: 80.7%)
-Restored model: val loss 0.543, acc 80.7%
-```
-
-The first epoch took far longer than the others: it pays one-time start-up costs (loading the CUDA and cuDNN libraries, starting the worker processes, and filling the filesystem cache). Expect this on a first run; the following epochs took about 10 s each.
-
-Running the full script on my laptop gives:
-
-```
-Torch version: 2.13.0+cu130
-Device: cuda
-Train batches: 338
-Val batches: 85
-Parameters: 94538
-Warmup: 338 steps
-Total: 5070 steps
-Accuracy: 1.0
-Use of mixed precision: False
-epoch  1  train 1.695  val 1.268  acc 53.0%  lr 1.00e-03   7.9 s *
-epoch  2  train 1.119  val 1.063  acc 63.8%  lr 9.87e-04   4.8 s *
-epoch  3  train 0.912  val 0.887  acc 68.1%  lr 9.50e-04   5.1 s *
-epoch  4  train 0.803  val 0.766  acc 73.0%  lr 8.91e-04   5.1 s *
-epoch  5  train 0.732  val 0.776  acc 71.7%  lr 8.12e-04   5.1 s
-epoch  6  train 0.699  val 0.714  acc 74.2%  lr 7.17e-04   5.1 s *
-epoch  7  train 0.654  val 0.637  acc 76.9%  lr 6.11e-04   5.1 s *
-epoch  8  train 0.619  val 0.571  acc 78.9%  lr 5.00e-04   5.1 s *
-epoch  9  train 0.592  val 0.584  acc 78.3%  lr 3.89e-04   5.1 s
-epoch 10  train 0.580  val 0.630  acc 77.5%  lr 2.83e-04   5.2 s
-epoch 11  train 0.553  val 0.556  acc 79.8%  lr 1.88e-04   5.2 s *
-epoch 12  train 0.536  val 0.556  acc 79.8%  lr 1.09e-04   5.0 s
-epoch 13  train 0.523  val 0.548  acc 79.8%  lr 4.95e-05   5.0 s *
-epoch 14  train 0.513  val 0.538  acc 80.8%  lr 1.25e-05   5.2 s *
-epoch 15  train 0.510  val 0.539  acc 80.7%  lr 0.00e+00   5.1 s
-Best epoch: 14 (val acc: 80.8%)
-Restored model: val loss 0.538, acc 80.8%
-```
-
-Remember that we are using `srun` here because the jobs are very short and we want to be notified and get the results as soon as they become available. On a production cluster, for a normal job, you would create a batch script:
-
-```{.bash filename="loop.sh"}
-#!/bin/bash
-#SBATCH --account=def-<user>
-#SBATCH --gpus-per-node=h100:1    # or whatever GPU type you want
-#SBATCH --cpus-per-task=3         # CPU cores
-#SBATCH --mem=10000               # memory per node
-#SBATCH --time=0-03:00
-python loop.py
-```
-
-Then you would launch the job with:
-
-```{.bash}
-sbatch loop.sh
-```
-
-You would then monitor it with `sq`, `seff`, etc.
-
-::::{.exo}
-
-:::{.yourturn}
-
-Your turn:
-
-:::
-
-The learning rate is the hyperparameter that most affects this run. Train for 3 epochs with `lr=1e-1`, then 3 epochs with `lr=1e-4`, and compare the epoch losses with our run at `lr=1e-3`.
-
-- First hint: each trial needs a fresh `model`, `optimizer`, and `scheduler` (the scheduler holds a reference to the optimizer).
-
-- Second hint: `lr_lambda` reads `warmup` and `total_steps` from the global scope: lower `max_epochs` and recompute `total_steps` rather than editing the function.
-
-<!-- ```{python} -->
-<!-- max_epochs = 3 -->
-<!-- total_steps = max_epochs * len(train_loader) -->
-<!-- model = Net().to(device)  # fresh weights -->
-<!-- optimizer = torch.optim.AdamW(model.parameters(), lr=1e-1, weight_decay=0.01) -->
-<!-- scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda) -->
-<!-- history, best_epoch, best_acc = fit() -->
-<!-- ``` -->
-
-<!-- With lr=1e-1, the first epochs are rough (epoch 1 train loss about 1.9 -->
-<!-- versus 1.7 at lr=1e-3), then the run recovers as the schedule anneals: -->
-<!-- warmup and clipping keep even a large learning rate from exploding. -->
-<!-- With lr=1e-4, nothing protects you from a slow run: the epoch 3 loss is -->
-<!-- still about 1.5, versus about 0.9 at lr=1e-3. -->
-
-::::
