@@ -148,7 +148,7 @@ On a cluster batch script, add the following options:
 
 ```{.bash}
 #!/bin/bash
-#SBATCH --gres=gpu:2
+#SBATCH --gpus-per-node=gpu:2
 #SBATCH --cpus-per-task=8          # 2 ranks x 2 loaders x 2 workers each
 
 uv run torchrun --nproc-per-node=$SLURM_GPUS_ON_NODE train_ddp.py \
@@ -161,11 +161,11 @@ Request as many GPUs as processes launched.
 
 :::
 
-`$SLURM_GPUS_ON_NODE` is set by Slurm from the `--gres` line, so the same script serves a 2-GPU and an 8-GPU node. Multi-node jobs (several machines, one training) are the same idea with rendez-vous configuration; see the [PyTorch distributed docs](https://pytorch.org/docs/stable/distributed.html) when you get there.
+`$SLURM_GPUS_ON_NODE` is set by Slurm from the `--gpus-per-node` line, so the same script serves a 2-GPU and an 8-GPU node. Multi-node jobs (several machines, one training) are the same idea with rendez-vous configuration; see the [PyTorch distributed docs](https://pytorch.org/docs/stable/distributed.html) when you get there.
 
 ## What to expect
 
-- **Speedup under N.** With two GPUs, expect well under twice the throughput; communication grows with model size, and so does the *fraction* of time it hides. Measure: our baseline epoch [took seconds](pt2_loop.qmd), so run 2-3 epochs per configuration and compare.
+- **Speedup under N.** With two GPUs, expect well under twice the throughput; communication grows with model size, and so does the *fraction* of time it hides. Measure: our baseline epoch [took seconds](pt2_training.qmd), so run 2-3 epochs per configuration and compare.
 - **The effective batch doubles.** Two ranks × 64 images is a batch of 128 for the optimizer. [The usual rule](pt2_dataloaders.qmd) — scale the learning rate with the batch — applies, or keep the effective batch fixed by halving each rank's batch size.
 - **Per-GPU memory does not drop.** DDP replicates the model; every GPU holds the whole thing (weights, gradients, optimizer state, activations for its shard). When the model does not fit on one GPU, replication is the wrong strategy: that is [the next section](pt2_fsdp.qmd).
 

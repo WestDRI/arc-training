@@ -1,6 +1,6 @@
 """Train the course's small CNN on EuroSAT (single accelerator).
 
-Script version of the training loop of ai/pt2/pt2_loop.qmd: same model,
+Script version of the training loop of ai/pt2/pt2_training.qmd: same model,
 same schedule, plus command-line arguments and a resumable checkpoint.
 
 Tested with:  python train.py --epochs 1 --max-batches 5

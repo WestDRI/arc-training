@@ -1,4 +1,4 @@
-"""Draft of the code for the training loop page (pt2_loop.qmd).
+"""Draft of the code for the training loop page (pt2_training.qmd).
 
 The canonical modern loop of the course, trained from scratch on
 EuroSAT: small CNN, bf16 autocast (gated on hardware), warmup + cosine
