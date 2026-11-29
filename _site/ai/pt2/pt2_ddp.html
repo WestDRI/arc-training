@@ -520,7 +520,7 @@ epoch  2  train 2.268  val 2.248  acc 25.0%   1.9 s *</code></pre>
 <p>Two processes on a laptop CPU: no speedup to measure, but every mechanism exercised — sharding, averaging, the single print line per epoch. The same run on GPUs is where the epoch time drops.</p>
 <p>On a cluster batch script, add the following options:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb9"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="co">#!/bin/bash</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="co">#SBATCH --gres=gpu:2</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="co">#SBATCH --gpus-per-node=gpu:2</span></span>
 <span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="co">#SBATCH --cpus-per-task=8          # 2 ranks x 2 loaders x 2 workers each</span></span>
 <span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a><span class="ex">uv</span> run torchrun <span class="at">--nproc-per-node</span><span class="op">=</span><span class="va">$SLURM_GPUS_ON_NODE</span> train_ddp.py <span class="dt">\</span></span>
@@ -528,12 +528,12 @@ epoch  2  train 2.268  val 2.248  acc 25.0%   1.9 s *</code></pre>
 <div class="note">
 <p>Request as many GPUs as processes launched.</p>
 </div>
-<p><code>$SLURM_GPUS_ON_NODE</code> is set by Slurm from the <code>--gres</code> line, so the same script serves a 2-GPU and an 8-GPU node. Multi-node jobs (several machines, one training) are the same idea with rendez-vous configuration; see the <a href="https://pytorch.org/docs/stable/distributed.html">PyTorch distributed docs</a> when you get there.</p>
+<p><code>$SLURM_GPUS_ON_NODE</code> is set by Slurm from the <code>--gpus-per-node</code> line, so the same script serves a 2-GPU and an 8-GPU node. Multi-node jobs (several machines, one training) are the same idea with rendez-vous configuration; see the <a href="https://pytorch.org/docs/stable/distributed.html">PyTorch distributed docs</a> when you get there.</p>
 </section>
 <section id="what-to-expect" class="level2">
 <h2 class="anchored" data-anchor-id="what-to-expect">What to expect</h2>
 <ul>
-<li><strong>Speedup under N.</strong> With two GPUs, expect well under twice the throughput; communication grows with model size, and so does the <em>fraction</em> of time it hides. Measure: our baseline epoch <a href="../../ai/pt2/pt2_loop.html">took seconds</a>, so run 2-3 epochs per configuration and compare.</li>
+<li><strong>Speedup under N.</strong> With two GPUs, expect well under twice the throughput; communication grows with model size, and so does the <em>fraction</em> of time it hides. Measure: our baseline epoch <a href="../../ai/pt2/pt2_training.html">took seconds</a>, so run 2-3 epochs per configuration and compare.</li>
 <li><strong>The effective batch doubles.</strong> Two ranks × 64 images is a batch of 128 for the optimizer. <a href="../../ai/pt2/pt2_dataloaders.html">The usual rule</a> — scale the learning rate with the batch — applies, or keep the effective batch fixed by halving each rank’s batch size.</li>
 <li><strong>Per-GPU memory does not drop.</strong> DDP replicates the model; every GPU holds the whole thing (weights, gradients, optimizer state, activations for its shard). When the model does not fit on one GPU, replication is the wrong strategy: that is <a href="../../ai/pt2/pt2_fsdp.html">the next section</a>.</li>
 </ul>
