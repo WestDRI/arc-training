@@ -72,15 +72,12 @@ nano bottleneck.py
 ## bottleneck.py
 
 ```{.python}
-import math  # for the cosine schedule
 import time  # to time epochs
 from pathlib import Path
 
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Subset
-from torchmetrics import MeanMetric
-from torchmetrics.classification import MulticlassAccuracy
 from torchvision.datasets import EuroSAT
 from torchvision.transforms import v2 as T
 
@@ -166,17 +163,163 @@ if __name__ == "__main__":
 
 :::
 
-Besides the time of the timed epoch, the script reports the average GPU utilization during it (on a machine without a CUDA GPU, you only get the time). It reads it with [nvidia-ml-py](https://github.com/gpuopenanalytics/pynvml), the Python bindings for the NVIDIA Management Library (NVML), which is the library behind `nvidia-smi`: a background thread calls `nvmlDeviceGetUtilizationRates` every 0.1 s and appends the value (the one shown in the `GPU-Util` column of `nvidia-smi`) to a list. At the end of the timed epoch, the thread is stopped and the mean of the list is printed. The GPU is identified by its UUID rather than by its index because NVML does not number GPUs like CUDA does: it ignores `CUDA_VISIBLE_DEVICES`, so on a node with several GPUs, NVML's GPU 0 is not necessarily the GPU of your job.
-
-:::{.note}
-
-The driver only refreshes this value every 1/6 to 1 s (depending on the GPU), so polling it faster would be pointless, and the average remains a coarse number for epochs that last a few seconds.
-
-:::
-
 :::{.note}
 
 Ideally, you want to use more CPUs and run the test on, for instance, 2, 4, 8, and 16 workers. Unfortunately, our training cluster's GPU node only has 3 CPUs, so this is all we can test here.
+
+:::
+
+In addition to the timed epoch, it would be great to get some average GPU utilization.
+
+On my laptop, I installed the [nvidia-ml-py](https://github.com/gpuopenanalytics/pynvml) package (Python bindings for the NVIDIA Management Library (NVML), which is the library behind `nvidia-smi`). A background thread calls `nvmlDeviceGetUtilizationRates` every 0.1 s and appends the value (the one shown in the `GPU-Util` column of `nvidia-smi`) to a list. At the end of the timed epoch, the thread is stopped and the mean of the list is printed. The GPU is identified by its UUID rather than by its index because NVML does not number GPUs like CUDA does: it ignores `CUDA_VISIBLE_DEVICES`, so on a node with several GPUs, NVML's GPU 0 is not necessarily the GPU of your job. The driver only refreshes this value every 1/6 to 1 s (depending on the GPU), so polling it faster would be pointless, and the average remains a coarse number for epochs that last a few seconds.
+
+I then adapted the script above to use this package:
+
+:::{.callout-note collapse="true"}
+
+## bottleneck_nvml.py
+
+```{.python}
+import statistics  # to average the GPU utilization samples
+import threading  # to sample the GPU utilization in a background thread
+import time  # to time epochs
+from pathlib import Path
+
+import pynvml  # to read the GPU utilization
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Subset
+from torchvision.datasets import EuroSAT
+from torchvision.transforms import v2 as T
+
+
+class Net(nn.Module):
+    """A small CNN for 64x64 images and 10 classes."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # 3 conv blocks: each doubles the channels; the first two halve the image
+            nn.Conv2d(3, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 64 -> 32
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 32 -> 16
+            nn.Conv2d(64, 128, 3, padding=1),
+            nn.ReLU(),  # 16 -> 16
+            nn.AdaptiveAvgPool2d(1),  # one value per channel: 128 features
+            nn.Flatten(),
+            nn.Linear(128, 10),  # one score per class
+        )
+
+    def forward(self, x):
+        return self.layers(x)
+
+
+def sample_gpu_util(gpu, samples, stop, interval=0.1):
+    """Append the GPU utilization (in %) to samples every interval s until stop is set."""
+    if gpu is None:  # no NVIDIA GPU: nothing to sample
+        return
+    while not stop.wait(interval):
+        samples.append(pynvml.nvmlDeviceGetUtilizationRates(gpu).gpu)
+
+
+def main():
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
+
+    # nvidia-ml-py only reads CUDA GPUs: without one, only epoch times are reported
+    gpu = None
+    if device.type == "cuda":
+        pynvml.nvmlInit()
+        # NVML ignores CUDA_VISIBLE_DEVICES, so our GPU is matched by UUID, not by index
+        uuid = str(torch.cuda.get_device_properties(device).uuid)
+        gpu = pynvml.nvmlDeviceGetHandleByUUID(f"GPU-{uuid}")
+
+    root = Path("/project/def-sponsor00/data")
+    IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+    torch.manual_seed(42)
+
+    train_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.RandomHorizontalFlip(),
+            T.RandomVerticalFlip(),
+            T.RandomRotation(90),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+
+    idx = torch.load(root / "split.pt", weights_only=True)
+    train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+    model = Net().to(device)
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+
+    for num_workers in (0, 2, 3):
+        loader = DataLoader(
+            train,
+            batch_size=64,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(42),
+            num_workers=num_workers,
+        )
+        for epoch in range(2):  # warmup, then the timed epoch
+            samples = []  # GPU utilization (%) sampled during the epoch
+            stop = threading.Event()  # set at the end of the epoch to stop the sampler
+            sampler = threading.Thread(
+                target=sample_gpu_util, args=(gpu, samples, stop), daemon=True
+            )
+            sampler.start()
+            t0 = time.perf_counter()
+            for x, y in loader:
+                x = x.to(device, non_blocking=True)
+                y = y.to(device, non_blocking=True)
+                loss = loss_fn(model(x), y)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+            elapsed = time.perf_counter() - t0
+            stop.set()
+            sampler.join()
+            if epoch:
+                report = f"num_workers={num_workers}: {elapsed:5.1f} s/epoch"
+                if samples:
+                    report += f", GPU util {statistics.mean(samples):3.0f}%"
+                print(report)
+
+    if gpu is not None:
+        pynvml.nvmlShutdown()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+:::
+
+This gives me an estimate of the mean GPU usage during the test.
+
+Our training cluster however uses an [NVIDIA multi-instance GPU (MIG)](https://docs.alliancecan.ca/wiki/Multi-Instance_GPU). For security reasons, `nvidia-smi` can only gather limited information on MIGs and the `nvidia-ml-py` package does not work on MIGs.
+
+If you use full GPUs, you can run the same script, [log metrics, or monitor the GPU live from another terminal](pt2_gpu.qmd#monitoring-gpus) with either of:
+
+```{.bash}
+# using nvtop
+srun --jobid=<your_running_job_id> --overlap --pty nvtop
+
+# using nvidia-smi
+srun --jobid=<your_running_job_id> --overlap --pty watch -n 1 nvidia-smi
+```
+
+:::{.note}
+
+You can find the job id by running `sq`.
 
 :::
 
@@ -237,16 +380,22 @@ num_workers=3:  10.3 s/epoch
 On my laptop (8 CPU cores, 16 threads), I tested the script using `for num_workers in (0, 2, 4, 8, 16):` and got the following results:
 
 ```
-num_workers=0:  18.9 s/epoch
-num_workers=2:   9.5 s/epoch
-num_workers=4:   5.2 s/epoch
-num_workers=8:   3.4 s/epoch
-num_workers=16:  3.4 s/epoch
+num_workers=0:  18.9 s/epoch, GPU util  18%
+num_workers=2:   9.5 s/epoch, GPU util  35%
+num_workers=4:   5.0 s/epoch, GPU util  55%
+num_workers=8:   3.2 s/epoch, GPU util  83%
+num_workers=16:  3.5 s/epoch, GPU util  79%
 ```
 
 These numbers show that, on the training cluster, we should keep increasing the number of workers (we just don't have the hardware). On my laptop however, going from 8 to 16 workers didn't bring anything: with this model, 8 workers already feed the GPU as fast as it consumes.
 
+On my laptop, with loading in the main process, the GPU did useful work 18% of the time: the rest was waiting for JPEG decoding. 8 workers hid loading under compute: epochs got 6 times faster and GPU utilization reached 83%.
+
+:::{.note}
+
 These ratios are specific to our small model: a larger model computes longer per batch, so it needs fewer workers to stay busy.
+
+:::
 
 ## Worker lifetime
 
@@ -280,14 +429,14 @@ num_workers=3:  10.3 s/epoch
 ```
 
 ```
-num_workers=0:  18.6 s/epoch
-num_workers=2:   9.2 s/epoch
-num_workers=4:   4.9 s/epoch
-num_workers=8:   3.0 s/epoch
-num_workers=16:  3.0 s/epoch
+num_workers=0:  19.5 s/epoch, GPU util  17%
+num_workers=2:   9.5 s/epoch, GPU util  35%
+num_workers=4:   4.9 s/epoch, GPU util  55%
+num_workers=8:   3.2 s/epoch, GPU util  90%
+num_workers=16:  3.1 s/epoch, GPU util  90%
 ```
 
-We got a slight improvement. The trade-off is that idle workers hold RAM between epochs, and the dataset must not change while the workers are alive.
+We didn't get any improvement.
 
 In most cases, it will make multi-epoch training loops more efficient, so whenever you use `num_workers > 0` on static datasets for multiple epochs, you should consider it. On Linux (my system and the cluster), Python 3.14 launches them with `forkserver`, which is efficient. On Windows and macOS, they are started by the much slower `spawn`, so avoiding multiple launches by keeping your workers alive is likely to make a big difference there.
 
@@ -295,7 +444,7 @@ Situations in which you should not consider this option include:
 
 - single-epoch runs (obviously),
 - `num_workers=0` (obviously),
-- limited available RAM,
+- limited available RAM (idle workers hold RAM between epochs),
 - dynamic datasets that get updated at each epoch (the DataLoader will not get the updates).
 
 ## Prefetching
@@ -313,7 +462,6 @@ Edit the [bottleneck.py]{.codelike} file to now have:
             shuffle=True,
             generator=torch.Generator().manual_seed(42),
             num_workers=num_workers,
-            persistent_workers=num_workers > 0,  # keeps workers alive
             # This is the new line:
             prefetch_factor=3,
         )
@@ -329,12 +477,12 @@ num_workers=2:  18.9 s/epoch
 num_workers=3:   9.6 s/epoch
 ```
 
-And on my laptop (no improvement):
+And on my laptop, limiting the tests to 2–8 workers—since 0 would break the code and we already know that 16 is useless—(no improvement):
 
 ```
-num_workers=2:   9.1 s/epoch
-num_workers=4:   4.9 s/epoch
-num_workers=8:   3.1 s/epoch
+num_workers=2:   9.4 s/epoch, GPU util  35%
+num_workers=4:   5.1 s/epoch, GPU util  52%
+num_workers=8:   3.3 s/epoch, GPU util  84%
 ```
 
 ## Pinned memory
@@ -356,7 +504,6 @@ Edit the [bottleneck.py]{.codelike} file to now have:
             shuffle=True,
             generator=torch.Generator().manual_seed(42),
             num_workers=num_workers,
-            persistent_workers=num_workers > 0,  # keeps workers alive
             prefetch_factor=3,
             # This is the new line:
             pin_memory=True,
@@ -373,12 +520,12 @@ num_workers=2:  22.6 s/epoch
 num_workers=3:   9.8 s/epoch
 ```
 
-On my laptop (slight improvement):
+On my laptop (no improvement):
 
 ```
-num_workers=2:   9.2 s/epoch
-num_workers=4:   4.9 s/epoch
-num_workers=8:   2.8 s/epoch
+num_workers=2:   9.4 s/epoch, GPU util  35%
+num_workers=4:   5.1 s/epoch, GPU util  53%
+num_workers=8:   3.2 s/epoch, GPU util  89%
 ```
 
 Here is the time of one host-to-device copy, measured on my laptop GPU for our batch shape (64, 3, 64, 64) in [float32]{.codelike} (3 MiB) and for a batch 8 times larger (24 MiB):
@@ -388,7 +535,7 @@ batch  64:  pageable 541 µs   pinned 495 µs
 batch 512:  pageable 6250 µs  pinned 3933 µs
 ```
 
-That is only a few percent at our batch size and about 40% for the larger one: the gain is small, but it has few downsides. The caveat is that pinned memory cannot be swapped, so pin batches, but not full datasets.
+While there is no improvement at our batch size, there is a 40% speedup for the larger one. This is a useful technique in many situations (just not our demo problem and our current batch size). The only downside is that pinned memory cannot be swapped, so pin batches, not full datasets.
 
 ## Summary
 
@@ -419,17 +566,14 @@ Length of the validation set: 5400
 loader_kwargs = {
     "batch_size": 64,
     "num_workers": 3,
-    "persistent_workers": True,
     "prefetch_factor": 3,
-    "pin_memory": torch.accelerator.is_available(),
 }
 train_loader = DataLoader(train, shuffle=True, **loader_kwargs)
 val_loader = DataLoader(val, **loader_kwargs)
 ```
 
 - Batches of 64: a good size for the small models of this course.
-- 3 persistent workers each.
-- Pinned memory when an accelerator is present.
+- Prefetch factor of 3 since it gave us a slight improvement.
 - Shuffling for training only.
 
 Batches of [float32]{.codelike} tensors in `[0, 1]` now flow from both splits.
@@ -535,9 +679,7 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 3,
-        "persistent_workers": True,
         "prefetch_factor": 3,
-        "pin_memory": torch.accelerator.is_available(),
     }
 
     train_loader = DataLoader(
