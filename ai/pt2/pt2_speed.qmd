@@ -5,7 +5,9 @@ author: Marie-Hélène Burle
 
 :::{.def}
 
-The training loop of the previous section is complete, but it runs exactly as written: one Python-level operation at a time. This section covers the standard levers that make a working loop fast: just-in-time compilation, reduced-precision matrix math, the profiler that tells you where the time actually goes, and the arithmetic that tells you whether a model fits on a GPU.
+The training loop of the previous section is complete, but it runs exactly as written, one Python-level operation at a time.
+
+This section shows you how to use the profiler to assess where the time is spent and how to determine whether a model fits on a GPU. Then it covers two key levers that make a working loop faster: just-in-time compilation and reduced-precision matrix math.
 
 :::
 
@@ -82,11 +84,67 @@ loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
 ```
 
-## Our workflow
+## Measurements
 
-First, let's look at the code to understand it (without running it), then let's wrap it up in a script and test it. The outputs displayed on this page are those run on my laptop.
+[Benchmarking](https://docs.pytorch.org/tutorials/recipes/recipes/benchmark.html) properly and [profiling](https://docs.pytorch.org/tutorials/recipes/recipes/profiler_recipe.html) are key before attempting any optimization.
 
-## A baseline epoch
+### Benchmarking
+
+
+
+### Profiling
+
+[torch.profiler](https://pytorch.org/docs/stable/profiler.html) records what each part of a step costs: which kernels ran, for how long, and on which device.
+
+```{python}
+os.environ["KINETO_LOG_LEVEL"] = "100"  # silence the profiler's own logging
+
+x, y = next(iter(train_loader))
+x, y = x.to(device), y.to(device)
+for _ in range(3):  # warmup: the first step always runs extra one-time work
+    loss = loss_fn(model(x), y)
+    loss.backward()
+    optimizer.zero_grad()
+
+activities = [ProfilerActivity.CPU]
+if device.type == "cuda":
+    activities.append(ProfilerActivity.CUDA)
+with profile(activities=activities, record_shapes=True) as prof:
+    for _ in range(5):
+        optimizer.zero_grad()
+        loss = loss_fn(model(x), y)
+        loss.backward()
+        optimizer.step()
+```
+
+```{python}
+sort_by = "self_cpu_time_total" if device.type == "cpu" else "self_cuda_time_total"
+print(prof.key_averages().table(sort_by=sort_by, row_limit=8))
+```
+
+How to read the table:
+
+- Each row aggregates all calls to one operation. **Self CPU/CUDA** is the time spent in the operation itself; **CPU total / CUDA total** includes its children. Look at the *self* columns to find the actual hot spots.
+- `Self CPU %` often shows a large `cudaLaunchKernel`-ish share in small models: the CPU issuing work faster than the GPU? No: the CPU *waiting* to issue the next launch. That is the overhead `torch.compile` reduces.
+- `CUDA total` empty while `CPU total` is large marks code that runs on the CPU: a sign that something (data manipulation, a metric computed on CPU tensors) silently left the accelerator.
+
+The table answers "which operation"; for "called from where", export a trace and open it in a trace viewer:
+
+```{.python}
+prof.export_chrome_trace("trace.json")  # then open https://ui.perfetto.dev
+```
+
+:::{.note}
+
+The profiler only sees what runs inside its context: our snippet reuses one batch to keep the trace focused on compute, so the data pipeline of the [parallel loading section](pt2_parallel_loading.qmd#data-loading-bottleneck) is invisible here. For a data-starved run, the diagnosis tools of that section (epoch times, `nvidia-smi`) come first.
+
+:::
+
+## Optimizations
+
+### Compilation
+
+#### A baseline epoch
 
 Here is the timing harness for this page: one warmup epoch (worker startup, CUDA context, caches), then one timed epoch at steady state:
 
@@ -110,7 +168,7 @@ print(f"Eager: {timed_epoch(model):4.1f} s")
 
 This is eager PyTorch: each operation is launched one at a time, exactly as the code is written. On small models like ours, the accelerator spends much of each step waiting for the next kernel launch: the model is so small that its 95,000 parameters cannot keep the hardware busy.
 
-## Just-in-time (JIT) compilation
+#### Just-in-time (JIT) compilation
 
 [`torch.compile`](https://pytorch.org/docs/stable/generated/torch.compile.html) wraps a module so that its first call captures the operations into a graph, which is then [JIT-compiled](https://en.wikipedia.org/wiki/Just-in-time_compilation) into fused kernels and optimized as a whole:
 
@@ -150,7 +208,7 @@ A graph is compiled for the shapes it sees. Our training loader yields batches o
 
 `torch.compile` also takes a `mode` argument: the default balances compile time against speed, while `mode="max-autotune"` lets the compiler try more kernel variants at the cost of longer compilation. For a loop that runs for hours, a few extra minutes of compilation are a good trade.
 
-## Test run
+#### Test run
 
 Now, let's wrap this in a script:
 
@@ -279,7 +337,7 @@ Then run with:
 srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python train_faster.py
 ```
 
-## Results
+#### Results
 
 This is what I got on the cluster:
 
@@ -313,7 +371,7 @@ Two things to read in these numbers:
 - The first epoch pays a one-time compilation cost—typically tens of seconds for a model this size. The compiled artifacts are cached on disk (under [Triton]{.codelike}'s cache directory), so a later process that compiles the same graph starts faster.
 - From the second epoch on, one would have hoped that the compiled model would run the same training step faster than eager, however, with our CNN the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn) and we see no again. Models with more Python-level overhead (e.g. transformers) do see large speedups from compilation.
 
-## TensorFloat-32 (TF32)
+### TensorFloat-32 (TF32)
 
 The compute that dominates training is matrix multiplication and GPUs have fast units for it. Since the Ampere generation (2020), NVIDIA GPUs can run [float32]{.codelike} matrix products in [TF32](https://pytorch.org/docs/stable/notes/cuda.html#tf32-on-ampere), a format that keeps [float32]{.codelike}'s range but carries only 10 bits of mantissa. The accuracy loss is invisible for deep learning, and the speedup on matmul-heavy workloads is substantial.
 
@@ -345,57 +403,7 @@ torch.set_float32_matmul_precision("high")  # one line, usually near the top of 
 
 :::
 
-## Profiling
-
-Before optimizing anything, measure.
-
-[torch.profiler](https://pytorch.org/docs/stable/profiler.html) records what each part of a step costs: which kernels ran, for how long, and on which device.
-
-```{python}
-os.environ["KINETO_LOG_LEVEL"] = "100"  # silence the profiler's own logging
-
-x, y = next(iter(train_loader))
-x, y = x.to(device), y.to(device)
-for _ in range(3):  # warmup: the first step always runs extra one-time work
-    loss = loss_fn(model(x), y)
-    loss.backward()
-    optimizer.zero_grad()
-
-activities = [ProfilerActivity.CPU]
-if device.type == "cuda":
-    activities.append(ProfilerActivity.CUDA)
-with profile(activities=activities, record_shapes=True) as prof:
-    for _ in range(5):
-        optimizer.zero_grad()
-        loss = loss_fn(model(x), y)
-        loss.backward()
-        optimizer.step()
-```
-
-```{python}
-sort_by = "self_cpu_time_total" if device.type == "cpu" else "self_cuda_time_total"
-print(prof.key_averages().table(sort_by=sort_by, row_limit=8))
-```
-
-How to read the table:
-
-- Each row aggregates all calls to one operation. **Self CPU/CUDA** is the time spent in the operation itself; **CPU total / CUDA total** includes its children. Look at the *self* columns to find the actual hot spots.
-- `Self CPU %` often shows a large `cudaLaunchKernel`-ish share in small models: the CPU issuing work faster than the GPU? No: the CPU *waiting* to issue the next launch. That is the overhead `torch.compile` reduces.
-- `CUDA total` empty while `CPU total` is large marks code that runs on the CPU: a sign that something (data manipulation, a metric computed on CPU tensors) silently left the accelerator.
-
-The table answers "which operation"; for "called from where", export a trace and open it in a trace viewer:
-
-```{.python}
-prof.export_chrome_trace("trace.json")  # then open https://ui.perfetto.dev
-```
-
-:::{.note}
-
-The profiler only sees what runs inside its context: our snippet reuses one batch to keep the trace focused on compute, so the data pipeline of the [parallel loading section](pt2_parallel_loading.qmd#data-loading-bottleneck) is invisible here. For a data-starved run, the diagnosis tools of that section (epoch times, `nvidia-smi`) come first.
-
-:::
-
-## The memory side
+### The memory side
 
 Speed is one constraint; memory ([VRAM](https://en.wikipedia.org/wiki/Video_random-access_memory)) is the other. Training a model keeps several copies of the parameters in GPU memory, and knowing their sizes tells you at a glance what fits.
 
@@ -443,7 +451,7 @@ Note that mixed precision does not halve this footprint: with autocast, weights,
 
 :::
 
-## Where to start
+### Where to start
 
 In the order that pays off the soonest:
 
