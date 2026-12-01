@@ -7,13 +7,13 @@ mermaid:
 
 :::{.def}
 
-[DDP](pt2_ddp.qmd) replicates: every GPU holds the whole model, so per-GPU memory is whatever one GPU would need. When that is too much — the [arithmetic](pt2_speed.qmd) says a 7-billion-parameter model wants about 104 GiB for weights, gradients, and optimizer state before a single activation — replication is the wrong strategy. **Fully sharded data parallel (FSDP)** splits the training state across GPUs, and each GPU stores only its fraction.
+[DDP](pt2_ddp.qmd) replicates: every GPU holds the whole model, so per-GPU memory is whatever one GPU would need. When that is too much (the [arithmetic](pt2_speed.qmd#the-memory-side) says that a 7-billion-parameter model wants about 104 GiB for weights, gradients, and optimizer state before a single activation), replication is the wrong strategy. **Fully sharded data parallel (FSDP)** splits the training state across GPUs, and each GPU stores only its fraction.
 
 :::
 
 ## Sharding the training state
 
-PyTorch 2.13 ships FSDP's second generation, built on one call, [`fully_shard`](https://pytorch.org/docs/stable/fsdp.html). Here is what one training step looks like on two GPUs, for a single layer:
+Recent versions of PyTorch (2.13 on my laptop, 2.14 on the training cluster) ship FSDP's second generation, built on one call, [`fully_shard`](https://pytorch.org/docs/stable/fsdp.html). Here is what one training step looks like on two GPUs, for a single layer:
 
 <!-- Try mermaid swimlanes diagram once quarto bundles a mermaid version 11.16 or above -->
 <!-- dagre draws the subgraph declared last on the left (Mermaid 11.12), hence GPU 1 before GPU 0 below -->
@@ -59,11 +59,15 @@ flowchart TB
 - After each layer's backward pass, gradients are averaged and each GPU keeps only its shard (a *reduce-scatter*).
 - Optimizer state is created per shard, so it is sharded too: momentum and second moments never exist in full anywhere.
 
-The 104 GiB of our 7-billion-parameter example spread over 8 GPUs becomes about 13 GiB per GPU: training-state memory divides by the number of GPUs. What does not divide is the activations of the current microbatch (each GPU computes its own data shard) — [activation checkpointing](pt2_efficiency.qmd) is the companion lever when those become the obstacle.
+The 104 GiB of our 7-billion-parameter example spread over 8 GPUs becomes about 13 GiB per GPU: training-state memory divides by the number of GPUs. What does not divide is the activations of the current microbatch (each GPU computes its own data shard): [activation checkpointing](pt2_efficiency.qmd#activation-checkpointing) is the companion lever when those become the obstacle.
 
-## Example
+## A demonstration
 
 Our course CNN trains comfortably on one GPU, so sharding it would be artificial. The following script demonstrates the mechanics on a synthetic model instead, and it runs on plain CPUs (the sharding logic does not need GPUs):
+
+```{.bash}
+nano fsdp_demo.py
+```
 
 :::{.callout-note collapse="true"}
 
@@ -73,11 +77,11 @@ Our course CNN trains comfortably on one GPU, so sharding it would be artificial
 """A minimal FSDP2 demonstration: shard a model, take a step, save sharded.
 
 FSDP matters when a model does not fit on one GPU. Our course CNN does fit,
-so this demo uses a synthetic model to show the mechanics (the sharding of
-parameters, the sharded optimizer state, and a distributed checkpoint)
+so this demo uses a synthetic model to show the mechanics -- the sharding of
+parameters, the sharded optimizer state, and a distributed checkpoint --
 without any training time. Run it on CPUs, no GPU required:
 
-torchrun --nproc-per-node 2 fsdp_demo.py
+    torchrun --nproc-per-node 2 fsdp_demo.py
 """
 
 import os
@@ -182,11 +186,21 @@ fully_shard(model, mesh=mesh)   # ...the root last
 
 The order matters: sharding the root module first would freeze its view of unsharded children. After this loop, the model's parameters are [DTensors](https://pytorch.org/docs/stable/distributed.tensor.html): tensors with a global shape and local storage. Code that reads `p.shape` still sees the global tensor; `p.to_local()` exposes the shard this rank actually holds.
 
-You can run the script quickly from the command line on 2 CPUs with:
+Run it with 2 processes on 2 CPUs of a CPU node of the training cluster:
 
 ```{.bash}
-$ torchrun --nproc-per-node 2 fsdp_demo.py
+srun --mem=7700 --cpus-per-task=2 torchrun --nproc-per-node 2 fsdp_demo.py
 ```
+
+:::{.notenoit}
+
+torchrun warns that it sets `OMP_NUM_THREADS` to 1 for each process. This keeps the processes from fighting for the same cores: it is information, not an error.
+
+:::
+
+### Results
+
+This is what I got on the training cluster:
 
 ```
 model created: 8,407,050 parameters
@@ -196,7 +210,17 @@ one sharded step OK, loss 2.308
 distributed checkpoint written to fsdp_ckpt/
 ```
 
-Half the parameters stored per rank, as promised. The rest of the demo takes one training step, and the code for it is *exactly* the single-GPU code — loss, `backward()`, `optimizer.step()` — because the gathering and scattering happen inside the sharded modules. FSDP's whole point is that the training loop does not know about the sharding.
+And on my laptop, with `torchrun --nproc-per-node 2 fsdp_demo.py`:
+
+```
+model created: 8,407,050 parameters
+parameters visible per rank after sharding: 8,407,050 (global shape)
+parameters actually stored per rank: 4,203,525 (~1/2 of the model)
+one sharded step OK, loss 2.308
+distributed checkpoint written to fsdp_ckpt/
+```
+
+Half the parameters stored per rank, as promised. The rest of the demo takes one training step, and the code for it is *exactly* the single-GPU code (loss, `backward()`, `optimizer.step()`), because the gathering and scattering happen inside the sharded modules. FSDP's whole point is that the training loop does not know about the sharding.
 
 ## Distributed checkpoints
 
@@ -207,20 +231,20 @@ state = {"model": get_model_state_dict(model)}
 save(state, storage_writer=FileSystemWriter("fsdp_ckpt"))
 ```
 
-The `fsdp_ckpt/` directory of the demo holds one `.distcp` file per rank. For long training runs, DCP also has an asynchronous variant that saves on a background thread, so checkpoints do not stall the training loop.
+The `fsdp_ckpt/` directory of the demo holds one `.distcp` file per rank, plus a `.metadata` file. For long training runs, DCP also has an asynchronous variant that saves on a background thread, so checkpoints do not stall the training loop.
 
 ## From DDP to FSDP
 
 Nothing from [the DDP section](pt2_ddp.qmd) is discarded; four things change:
 
 1. Replace the `DDP(model, ...)` wrap with the `fully_shard` calls (children first, root last). Do not use both on one model.
-2. If the GPUs are recent (Ampere and later), add a mixed-precision policy so gathered parameters compute in bf16: `fully_shard(..., mp_policy=MixedPrecisionPolicy(param_dtype=torch.bfloat16))` — the same [hardware gate](pt2_training.qmd) as our autocast decisions, one level down.
+2. If the GPUs are recent (Ampere and later), add a mixed-precision policy so gathered parameters compute in bf16: `fully_shard(..., mp_policy=MixedPrecisionPolicy(param_dtype=torch.bfloat16))`: the same [hardware gate](pt2_training.qmd) as our autocast decisions, one level down.
 3. Replace `torch.save` checkpoints with DCP, and load with `dcp.load` + `set_model_state_dict`.
 4. Keep everything else: `torchrun`, the `DistributedSampler`, rank-0-only printing, the all-reduced metrics.
 
 :::{.note}
 
-When does FSDP beat DDP? Only when the model does not fit. The sharded flow gathers and scatters parameters at every layer of every step, which is more communication than DDP's one gradient all-reduce — so FSDP is *slower* than DDP on a model that fits on one GPU. The two levers answer different questions: DDP buys speed, FSDP buys capacity.
+When does FSDP beat DDP? Only when the model does not fit. The sharded flow gathers and scatters parameters at every layer of every step, which is more communication than DDP's one gradient all-reduce, so FSDP is *slower* than DDP on a model that fits on one GPU. The two levers answer different questions: DDP buys speed, FSDP buys capacity.
 
 :::
 
@@ -236,19 +260,18 @@ Your turn:
 
 :::
 
-Run the demonstrator with 4 ranks (`torchrun --nproc-per-node 4 fsdp_demo.py`). Predict the two parameter counts and the number of files in `fsdp_ckpt/` before you run it. Then break it on purpose: shard the root module *first* and try again.
+Run the demonstrator with 4 ranks. Predict the two parameter counts and the number of files in [fsdp_ckpt]{.codelike} before you run it. Then break it on purpose: shard the root module *first* and try again.
 
-- Hint: `fully_shard` re-shards what it is given; a root sharded before its children sees modules it can no longer wrap.
+- First hint: on the training cluster, ask for 4 CPUs: `srun --mem=15500 --cpus-per-task=4 torchrun --nproc-per-node 4 fsdp_demo.py`.
+- Second hint: `fully_shard` re-shards what it is given; a root sharded before its children sees modules it can no longer wrap.
 
-<!-- ```{.bash} -->
-<!-- torchrun --nproc-per-node 4 fsdp_demo.py -->
-<!-- ``` -->
-
-<!-- Stored per rank: about 2.1M parameters, 1/4 of the 8.4M. The -->
-<!-- checkpoint directory holds four .distcp files, one per rank. -->
-<!-- Sharding the root first raises an error: by the time the loop -->
-<!-- reaches the children, fully_shard can no longer rewrap the -->
-<!-- modules the root has already flattened into its own sharding. -->
-<!-- Children first, root last. -->
+<!-- With 4 ranks, each rank stores 2,102,275 parameters: a quarter of the -->
+<!-- 8,407,050. The checkpoint directory holds four .distcp files, one per -->
+<!-- rank, plus .metadata. Sharding the root first raises an error as soon as -->
+<!-- the loop reaches the first block: by then, fully_shard can no longer -->
+<!-- rewrap the modules that the root has already flattened into its own -->
+<!-- sharding. Children first, root last. On our versions of PyTorch, the -->
+<!-- error is a cryptic "TypeError: Invariant encountered: value was None -->
+<!-- when it should not be". -->
 
 ::::

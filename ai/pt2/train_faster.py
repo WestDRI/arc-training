@@ -1,13 +1,11 @@
-import os
+import statistics  # to take the median of the timed epochs
 import time  # to time epochs
 from pathlib import Path
 
 import torch
 from torch import nn
-from torch.profiler import ProfilerActivity, profile
 from torch.utils.data import DataLoader, Subset
 from torchvision.datasets import EuroSAT
-from torchvision.models import resnet18
 from torchvision.transforms import v2 as T
 
 
@@ -42,10 +40,10 @@ def main():
         else torch.device("cpu")
     )
     print(f"Torch version: {torch.__version__}\nDevice: {device}")
+    torch.manual_seed(42)
 
     root = Path("data")
     IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
-    torch.manual_seed(42)
 
     train_tf = T.Compose(
         [
@@ -79,30 +77,40 @@ def main():
     loss_fn = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
 
-    def timed_epoch(m):
-        """Run one epoch of bare training steps on model m, return seconds."""
-        t0 = time.perf_counter()
-        for x, y in train_loader:
-            x = x.to(device, non_blocking=True)
-            y = y.to(device, non_blocking=True)
-            optimizer.zero_grad()
-            loss = loss_fn(m(x), y)
-            loss.backward()
-            optimizer.step()
-        torch.accelerator.synchronize()
-        return time.perf_counter() - t0
+    def timed_epochs(m, n=3):
+        """Run n epochs of bare training steps on model m, return their durations in s."""
+        times = []
+        for _ in range(n):
+            t0 = time.perf_counter()
+            for x, y in train_loader:
+                x = x.to(device, non_blocking=True)
+                y = y.to(device, non_blocking=True)
+                optimizer.zero_grad()
+                loss = loss_fn(m(x), y)
+                loss.backward()
+                optimizer.step()
+            torch.accelerator.synchronize()  # the steps are only queued: wait for them
+            times.append(time.perf_counter() - t0)
+        return times
 
-    timed_epoch(model)  # warmup
-    print(f"Eager: {timed_epoch(model):4.1f} s")
+    def report(name, times):
+        middle = statistics.median(times)
+        print(
+            f"{name + ':':<9} {' '.join(f'{t:4.1f}' for t in times)} s"
+            f"  (median {middle:.1f} s/epoch)"
+        )
+
+    timed_epochs(model, 1)  # warmup epoch
+    report("Eager", timed_epochs(model))
 
     compiled = torch.compile(model)
 
     t0 = time.perf_counter()
-    timed_epoch(compiled)  # first call: compiles
+    timed_epochs(compiled, 1)  # first call: compiles
     torch.accelerator.synchronize()
     print(f"First epoch (with compilation): {time.perf_counter() - t0:4.1f} s")
 
-    print(f"Compiled, steady state: {timed_epoch(compiled):4.1f} s")
+    report("Compiled", timed_epochs(compiled))
 
 
 if __name__ == "__main__":

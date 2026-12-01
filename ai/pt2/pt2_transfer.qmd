@@ -9,42 +9,404 @@ csl: ../../diabetologia.csl
 
 [The training loop](pt2_training.qmd) gave us a decent baseline: about 81% validation accuracy on EuroSAT. By starting with random weights and biases, the model had to learn everything from scratch, edges and textures included, from our 21,600 training images.
 
-Vision pretrained models already know all of that since they were trained on image datasets (e.g. ImageNet's 1.2 million photographs). Transfer learning keeps their feature extractors and retrains the last layer for new classes.
+Pretrained vision models already know all of that since they were trained on image datasets (e.g. ImageNet's 1.2 million photographs). Transfer learning keeps their feature extractors and retrains the last layer for new classes.
 
-In this section we run the same loop on such a model and watch the baseline collapse.
+In this section we run the same loop on such a model and watch our error rate collapse.
 
 :::
 
-## Setup
+## A pretrained backbone
 
-```{python}
-import math  # cosine schedule
-import time  # epoch timing
+Torchvision ships [ResNet-18](https://pytorch.org/vision/stable/models/resnet.html), a classic convolutional network, with several sets of trained weights. Weights are referenced through enums, so that a recipe stays identifiable:
+
+```{.python}
+weights = ResNet18_Weights.IMAGENET1K_V1  # the original ImageNet recipe
+model = resnet18(weights=weights).to(device)
+```
+
+- The first call downloads the checkpoint (about 45 MB) into [~/.cache/torch]{.codelike}; later calls hit the cache.
+- `IMAGENET1K_V1` is the original recipe: training run, weights version, and expected preprocessing travel together. `weights.meta` carries the details (a 30.2% top-1 error on ImageNet), and `weights.transforms()` returns the canonical preprocessing pipeline.
+
+:::{.notenoit}
+
+The compute nodes of our training cluster are connected to the internet, so the download happens inside the job. It is also the case on [Fir](https://docs.alliancecan.ca/wiki/Fir) and [Nibi](https://docs.alliancecan.ca/wiki/Nibi) on the Alliance clusters. On the other Alliance clusters, compute nodes cannot access the internet: download the weights once from a login node (a light task) before submitting jobs. They then sit in your cache and every job finds them:
+
+```{.bash}
+python -c "from torchvision.models import ResNet18_Weights, resnet18; resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)"
+```
+
+:::
+
+That canonical pipeline resizes images to 256 pixels and centre-crops to 224: the resolution the recipe was trained at. We deviate on purpose and keep our 64 × 64 patches. ResNet ends with a global average pool, so it accepts any spatial size (and the first layers of a 224-trained network still see meaningful patterns at 64). Upscaling would multiply the pixel count by 12 for a modest gain, and small images keep epochs fast. The one thing we must not deviate from is the normalization, and ours already matches: [we adopted the ImageNet statistics course-wide](pt2_augmentation.qmd) for exactly this moment.
+
+## A new head
+
+The last layer of ResNet-18 scores 1,000 ImageNet classes: `model.fc`, a linear layer from 512 features. It is the only part that knows about ImageNet's labels, and the only part we cannot reuse. We swap it for a head that scores our 10 classes:
+
+```{.python}
+model.fc = nn.Linear(512, 10).to(device)  # new head scoring our 10 classes
+print(f"Parameters: {sum(p.numel() for p in model.parameters()):,}")
+```
+
+```
+Parameters: 11,181,642
+```
+
+For fine-tuning, we proceed in two phases of increasing cost, a standard recipe for transfer learning.
+
+## Phase 1: train the head
+
+The backbone's features are already excellent; left alone they would settle nicely. We freeze every parameter, then hand-train only the new head:
+
+```{.python}
+for p in model.parameters():
+    p.requires_grad_(False)  # freeze everything
+model.fc.weight.requires_grad_(True)  # ... then unfreeze the new head
+model.fc.bias.requires_grad_(True)
+trainable = [p for p in model.parameters() if p.requires_grad]
+optimizer = torch.optim.AdamW(trainable, lr=1e-3, weight_decay=0.01)
+freeze_bn = True  # explained below
+```
+
+- Freezing happened *after* the head swap but we unfreeze the head explicitly: order matters, and being explicit beats being clever.
+- Frozen parameters receive no gradients, so the optimizer only ever updates the 5,130 values of the head.
+- The forward pass through the frozen backbone builds no autograd graph: memory use drops and epochs run about as fast as inference.
+
+:::{.note}
+
+**A subtlety of freezing modern backbones: batch normalization.** ResNet-18 contains [batch normalization](https://pytorch.org/docs/stable/generated/torch.nn.BatchNorm2d.html) layers. In `train()` mode they normalize every batch by *its own* statistics, and they keep updating their running averages, even when every parameter around them is frozen. Satellite images sit far from ImageNet's statistics, so per-batch normalization quietly distorts the pretrained features. We measured the damage: with batch norm left in `train()` mode, phase 1 plateaued in the low 70s; with the normalization layers held in `eval()` mode, at the pretrained statistics, it reaches the mid 80s. The `freeze_bn` flag will tell our loop which regime we are in.
+
+:::
+
+## Phase 2: fine-tune everything
+
+Now that the head produces sensible scores, gradients through the whole network are meaningful (a randomly-initialized head would have shredded the pretrained features). We unfreeze, start from the best phase-1 weights, and retrain with **differential learning rates**: the pretrained backbone gets a small rate (its features need gentle adjustments), the head keeps a larger one (it is still the fastest learner):
+
+```{.python}
+model.load_state_dict(
+    torch.load(root / "best_fe.pt", weights_only=True, map_location="cpu")["model"]
+)
+for p in model.parameters():
+    p.requires_grad_(True)
+freeze_bn = False  # the whole network, normalization included, adapts now
+backbone = [p for n, p in model.named_parameters() if not n.startswith("fc")]
+optimizer = torch.optim.AdamW(
+    [
+        {"params": backbone, "lr": 1e-4},  # the pretrained features move gently
+        {"params": model.fc.parameters(), "lr": 1e-3},
+    ],
+    weight_decay=0.01,
+)
+trainable = [p for p in model.parameters() if p.requires_grad]  # now all of them
+```
+
+- `map_location="cpu"`: the phase-1 checkpoint was saved from a GPU. This loads its tensors on the CPU whatever the machine, and `load_state_dict` then copies them into the model, wherever it lives. Without it, the script would fail on a machine without a GPU.
+- The [optimizer](https://pytorch.org/docs/stable/generated/torch.optim.AdamW.html) accepts several groups of parameters, each with its learning rate. The backbone learns 10 times slower than the head.
+
+## The fine-tuning script
+
+Let's wrap everything in [finetune.py]{.codelike}. The data pipeline, the mixed precision, the clipping, and the early stopping are those of [train.py](pt2_training.qmd). The changes make the loop work for two phases:
+
+```{.bash}
+nano finetune.py
+```
+
+:::{.callout-note collapse="true"}
+
+## finetune.py
+
+```{.python}
+import math  # for the cosine schedule
+import time  # to time epochs
 from pathlib import Path
 
-import timm
 import torch
-from matplotlib import pyplot as plt
 from torch import nn
+from torch.utils.data import DataLoader, Subset
 from torchmetrics import MeanMetric
 from torchmetrics.classification import MulticlassAccuracy
-from torch.utils.data import DataLoader, Subset
 from torchvision.datasets import EuroSAT
 from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.transforms import v2 as T
+
+
+def main():
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
+    print(f"Torch version: {torch.__version__}\nDevice: {device}")
+    torch.manual_seed(42)
+
+    root = Path("/project/def-sponsor00/data")
+    IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+
+    train_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.RandomHorizontalFlip(),
+            T.RandomVerticalFlip(),
+            T.RandomRotation(90),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+    val_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+
+    idx = torch.load(root / "split.pt", weights_only=True)
+    train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+    val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
+
+    loader_kwargs = {
+        "batch_size": 64,
+        "num_workers": 3,
+        "prefetch_factor": 3,
+    }
+    train_loader = DataLoader(
+        train,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(42),
+        **loader_kwargs,
+    )
+    val_loader = DataLoader(val, **loader_kwargs)
+    print(f"Train batches: {len(train_loader)}\nVal batches: {len(val_loader)}")
+
+    weights = ResNet18_Weights.IMAGENET1K_V1  # the original ImageNet recipe
+    model = resnet18(weights=weights).to(device)
+    model.fc = nn.Linear(512, 10).to(device)  # new head scoring our 10 classes
+    print(f"Parameters: {sum(p.numel() for p in model.parameters()):,}")
+
+    loss_fn = nn.CrossEntropyLoss()
+
+    # bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it
+    # runs in emulation and can be slower than plain fp32, hence the gate
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability()[0] >= 8
+    print(f"Use of mixed precision: {use_bf16}")
+
+    def make_scheduler(optimizer, max_epochs):
+        """Warmup (1 epoch) + cosine decay over the epochs of one phase."""
+        warmup = len(train_loader)
+        total_steps = max_epochs * len(train_loader)
+
+        def lr_lambda(step):
+            if step < warmup:
+                return (step + 1) / warmup  # linear ramp from ~0 to 1
+            progress = (step - warmup) / (total_steps - warmup)
+            return 0.5 * (1.0 + math.cos(math.pi * progress))  # cosine down to ~0
+
+        return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+    def train_epoch(optimizer, scheduler, trainable):
+        model.train()
+        if freeze_bn:  # phase 1: the pretrained normalization stays put too
+            for m in model.modules():
+                if isinstance(m, nn.BatchNorm2d):
+                    m.eval()
+        loss_metric = MeanMetric().to(device)
+        for x, y in train_loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            optimizer.zero_grad()
+            with torch.autocast(
+                device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
+            ):
+                loss = loss_fn(model(x), y)
+            loss.backward()
+            nn.utils.clip_grad_norm_(trainable, 1.0)
+            optimizer.step()
+            scheduler.step()  # the schedule advances every batch
+            loss_metric.update(loss.detach(), weight=x.size(0))
+        return loss_metric.compute().item()
+
+    def evaluate():
+        model.eval()
+        loss_metric = MeanMetric().to(device)
+        acc_metric = MulticlassAccuracy(num_classes=10).to(device)
+        for x, y in val_loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            with torch.inference_mode():
+                logits = model(x)
+                preds = logits.argmax(dim=1)
+            loss_metric.update(loss_fn(logits, y), weight=x.size(0))
+            acc_metric.update(preds, y)
+        return loss_metric.compute().item(), acc_metric.compute().item()
+
+    def fit(optimizer, trainable, max_epochs, ckpt_path, patience=4):
+        scheduler = make_scheduler(optimizer, max_epochs)
+        history = {"train_loss": [], "val_loss": [], "val_acc": []}
+        best_acc, wait = 0.0, 0
+        for epoch in range(1, max_epochs + 1):
+            t0 = time.perf_counter()
+            train_loss = train_epoch(optimizer, scheduler, trainable)
+            val_loss, val_acc = evaluate()
+            history["train_loss"].append(train_loss)
+            history["val_loss"].append(val_loss)
+            history["val_acc"].append(val_acc)
+            marker = ""
+            if val_acc > best_acc:
+                best_acc, wait = val_acc, 0
+                torch.save(
+                    {"model": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+                    ckpt_path,
+                )
+                marker = " *"
+            else:
+                wait += 1
+            print(
+                f"epoch {epoch:2d}  train {train_loss:.3f}  val {val_loss:.3f}  "
+                f"acc {val_acc:5.1%}  {time.perf_counter() - t0:4.1f} s{marker}"
+            )
+            if wait >= patience:
+                print(f"early stop: no improvement for {patience} epochs")
+                break
+        return history
+
+    def peak_memory():
+        return f"{torch.cuda.max_memory_allocated() / 2**20:.0f} MiB"
+
+    # --- phase 1: train the head only ----------------------------------------
+    for p in model.parameters():
+        p.requires_grad_(False)  # freeze everything
+    model.fc.weight.requires_grad_(True)  # ... then unfreeze the new head
+    model.fc.bias.requires_grad_(True)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=1e-3, weight_decay=0.01)
+    freeze_bn = True
+    print(f"\nPhase 1: {sum(p.numel() for p in trainable):,} trainable parameters")
+    history_fe = fit(optimizer, trainable, 6, root / "best_fe.pt")
+    if device.type == "cuda":
+        print(f"Peak GPU memory: {peak_memory()}")
+        torch.cuda.reset_peak_memory_stats()
+
+    # --- phase 2: fine-tune everything ----------------------------------------
+    model.load_state_dict(
+        torch.load(root / "best_fe.pt", weights_only=True, map_location="cpu")["model"]
+    )
+    for p in model.parameters():
+        p.requires_grad_(True)
+    freeze_bn = False  # the whole network, normalization included, adapts now
+    backbone = [p for n, p in model.named_parameters() if not n.startswith("fc")]
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": backbone, "lr": 1e-4},  # the pretrained features move gently
+            {"params": model.fc.parameters(), "lr": 1e-3},
+        ],
+        weight_decay=0.01,
+    )
+    trainable = [p for p in model.parameters() if p.requires_grad]  # now all of them
+    print(f"\nPhase 2: {sum(p.numel() for p in trainable):,} trainable parameters")
+    history_ft = fit(optimizer, trainable, 5, root / "best_ft.pt")
+    if device.type == "cuda":
+        print(f"Peak GPU memory: {peak_memory()}")
+
+    torch.save(
+        {"phase 1": history_fe, "phase 2": history_ft}, root / "history_transfer.pt"
+    )
+
+
+if __name__ == "__main__":
+    main()
 ```
+
+:::
+
+- `make_scheduler()` returns a fresh warmup + cosine schedule for each phase: `LambdaLR` holds a reference to the optimizer, so each phase's new optimizer gets its own.
+- `train_epoch()` takes the optimizer, the scheduler, and the trainable parameters of the phase as arguments. When `freeze_bn` is set, it also keeps the batch normalization layers in evaluation mode.
+- `fit()` runs the epochs of a phase with early stopping, saves the best weights to the path it receives, and returns the history of the phase. Both histories end up in [history_transfer.pt]{.codelike} for the learning curves.
+- `peak_memory()` returns the high-water mark of the GPU memory ([the memory side of the previous section](pt2_speed.qmd#the-memory-side)), measured since the start of the phase.
+
+### Running the script
+
+```{.bash}
+srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python finetune.py
+```
+
+:::{.note}
+
+Count 3 minutes on the training cluster (11 epochs and their evaluations at 13 to 15 s each), during which you hold one of our 2 GPU nodes: maybe not everybody should run it. As usual, [you would launch a batch job with `sbatch`](pt2_parallel_loading.qmd#running-the-script) for a longer fine-tuning on a production cluster.
+
+:::
+
+### Results
+
+This is what I got on the training cluster:
+
+```
+Torch version: 2.14.1
+Device: cuda
+Train batches: 338
+Val batches: 85
+Parameters: 11,181,642
+Use of mixed precision: True
+
+Phase 1: 5,130 trainable parameters
+epoch  1  train 1.168  val 0.702  acc 77.5%  18.7 s *
+epoch  2  train 0.498  val 0.550  acc 81.8%  13.2 s *
+epoch  3  train 0.432  val 0.499  acc 82.3%  13.2 s *
+epoch  4  train 0.411  val 0.476  acc 83.2%  12.8 s *
+epoch  5  train 0.395  val 0.475  acc 83.5%  13.5 s *
+epoch  6  train 0.387  val 0.473  acc 83.4%  13.6 s
+Peak GPU memory: 146 MiB
+
+Phase 2: 11,181,642 trainable parameters
+epoch  1  train 0.685  val 0.348  acc 89.5%  14.3 s *
+epoch  2  train 0.291  val 0.209  acc 93.5%  14.1 s *
+epoch  3  train 0.182  val 0.148  acc 95.5%  15.0 s *
+epoch  4  train 0.135  val 0.116  acc 95.7%  14.9 s *
+epoch  5  train 0.106  val 0.104  acc 96.2%  13.5 s *
+Peak GPU memory: 300 MiB
+```
+
+Adapting the data path and the loader arguments to my hardware as usual, this is what I got on my laptop:
+
+```
+Torch version: 2.13.0+cu130
+Device: cuda
+Train batches: 338
+Val batches: 85
+Parameters: 11,181,642
+Use of mixed precision: False
+
+Phase 1: 5,130 trainable parameters
+epoch  1  train 1.169  val 0.694  acc 78.0%   7.4 s *
+epoch  2  train 0.498  val 0.558  acc 81.4%   4.7 s *
+epoch  3  train 0.436  val 0.498  acc 83.1%   5.3 s *
+epoch  4  train 0.413  val 0.485  acc 83.6%   6.1 s *
+epoch  5  train 0.396  val 0.468  acc 84.0%   4.6 s *
+epoch  6  train 0.387  val 0.465  acc 84.0%   4.7 s *
+Peak GPU memory: 111 MiB
+
+Phase 2: 11,181,642 trainable parameters
+epoch  1  train 0.691  val 0.393  acc 86.1%  11.4 s *
+epoch  2  train 0.286  val 0.201  acc 93.2%  11.3 s *
+epoch  3  train 0.186  val 0.132  acc 95.2%  11.3 s *
+epoch  4  train 0.138  val 0.116  acc 95.3%  11.3 s *
+epoch  5  train 0.109  val 0.106  acc 96.3%  11.3 s *
+Peak GPU memory: 330 MiB
+```
+
+- Phase 1 reaches 83.5% on the training cluster and 84.0% on my laptop: past the from-scratch baseline, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase's job.
+- Phase 2 brings the validation accuracy to 96.2% on the training cluster and 96.3% on my laptop. The gains come in small steps: this is refinement, not a jump. On my laptop, each epoch now takes more than twice as long as in phase 1 since backward runs through the whole network. On the training cluster, the epochs last about as long in both phases (13 to 15 s): the data pipeline still sets the pace.
+- The peak GPU memory goes from 146 MiB in phase 1 (no gradients and no activations kept for the frozen backbone) to 300 MiB in phase 2, on the training cluster. For 11.2 million parameters, this is a long way from the 12 GiB of the GPU: the batch size is not what limits us here.
+
+## The payoff
+
+The script saved the history of both phases. To plot them, run the following cells in a notebook, for instance on [our JupyterHub](pt2_jh.qmd) as in the first part of the course (one CPU is enough), or on your machine:
 
 ```{python}
-device = (
-    torch.accelerator.current_accelerator()
-    if torch.accelerator.is_available()
-    else torch.device("cpu")
-)
-torch.manual_seed(42)
-print(f"Torch version: {torch.__version__}\nDevice: {device}")
-```
+from pathlib import Path
 
-The [canonical data pipeline](pt2_augmentation.qmd) of the course, unchanged:
+import torch
+from matplotlib import pyplot as plt
+```
 
 ```{python}
 #| echo: false
@@ -56,250 +418,38 @@ root = Path("/project/def-sponsor00/data")
 ```
 
 ```{python}
-IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+history = torch.load(root / "history_transfer.pt", weights_only=True)
+n1 = len(history["phase 1"]["val_acc"])  # epochs of phase 1
 
-train_tf = T.Compose([
-    T.ToImage(),
-    T.RandomHorizontalFlip(),
-    T.RandomVerticalFlip(),
-    T.RandomRotation(90),
-    T.ToDtype(torch.float32, scale=True),
-    T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
-])
-val_tf = T.Compose([
-    T.ToImage(),
-    T.ToDtype(torch.float32, scale=True),
-    T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
-])
-
-idx = torch.load(root / "split.pt", weights_only=True)
-train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
-val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
-
-loader_kwargs = {
-    "batch_size": 64,
-    "num_workers": 4,
-}
-train_loader = DataLoader(
-    train, shuffle=True, generator=torch.Generator().manual_seed(42),
-    **loader_kwargs,
-)
-val_loader = DataLoader(val, **loader_kwargs)
-loss_fn = nn.CrossEntropyLoss()
-print(len(train_loader), "train batches,", len(val_loader), "val batches")
-```
-
-:::{.note}
-
-Time to be honest about the augmentation: [we predicted](pt2_augmentation.qmd) that a pretrained backbone would arrive robust and need little of it. We keep the flips and rotations anyway: they are cheap, label-preserving, and they served the from-scratch baseline. If validation clearly outpaced training performance later, scaling augmentation back would be the first thing to try.
-
-:::
-
-## A pretrained backbone
-
-Torchvision ships [ResNet-18](https://pytorch.org/vision/stable/models/resnet.html), a classic convolutional network, with several sets of trained weights. Weights are referenced through enums, so that a recipe stays identifiable:
-
-```{python}
-weights = ResNet18_Weights.IMAGENET1K_V1
-model = resnet18(weights=weights).to(device)
-print(f"{sum(p.numel() for p in model.parameters()):,} parameters")
-```
-
-- The first call downloads the checkpoint (about 45 MB) into [~/.cache/torch]{.codelike}; later calls hit the cache.
-- `IMAGENET1K_V1` is the original recipe: training run, weights version, and expected preprocessing travel together. `weights.meta` carries the details (a 30.2% top-1 error on ImageNet), and `weights.transforms()` returns the canonical preprocessing pipeline.
-
-That canonical pipeline resizes images to 256 pixels and centre-crops to 224: the resolution the recipe was trained at. We deviate on purpose and keep our 64 × 64 patches. ResNet ends with a global average pool, so it accepts any spatial size (and the first layers of a 224-trained network still see meaningful patterns at 64). Upscaling would multiply the pixel count by 12 for a modest gain, and small images keep epochs fast. The one thing we must not deviate from is the normalization, and ours already matches: [we adopted the ImageNet statistics course-wide](pt2_augmentation.qmd) for exactly this moment.
-
-## A new head
-
-The last layer of ResNet-18 scores 1,000 ImageNet classes: `model.fc`, a linear layer from 512 features. It is the only part that knows about ImageNet's labels, and the only part we cannot reuse. We swap it for a head that scores our 10 classes:
-
-```{python}
-model.fc = nn.Linear(512, 10).to(device)
-```
-
-For fine-tuning, we proceed in two phases of increasing cost, a standard recipe for transfer learning.
-
-## Phase 1: train the head
-
-The backbone's features are already excellent; left alone they would settle nicely. We freeze every parameter, then hand-train only the new head:
-
-```{python}
-for p in model.parameters():
-    p.requires_grad_(False)  # freeze everything
-model.fc.weight.requires_grad_(True)   # ... then unfreeze the new head
-model.fc.bias.requires_grad_(True)
-trainable = [p for p in model.parameters() if p.requires_grad]
-print(f"trainable: {sum(p.numel() for p in trainable):,} parameters")
-```
-
-- Freezing happened *after* the head swap but we unfreeze the head explicitly: order matters, and being explicit beats being clever.
-- Frozen parameters receive no gradients, so the optimizer only ever updates the 5,130 values of the head.
-- The forward pass through the frozen backbone builds no autograd graph: memory use drops and epochs run about as fast as inference.
-
-```{python}
-optimizer = torch.optim.AdamW(trainable, lr=1e-3, weight_decay=0.01)
-freeze_bn = True  # explained below
-```
-
-:::{.note}
-
-**A subtlety of freezing modern backbones: batch normalization.** ResNet-18 contains [batch normalization](https://pytorch.org/docs/stable/generated/torch.nn.BatchNorm2d.html) layers. In `train()` mode they normalize every batch by *its own* statistics, and they keep updating their running averages, even when every parameter around them is frozen. Satellite images sit far from ImageNet's statistics, so per-batch normalization quietly distorts the pretrained features. We measured the damage: with batch norm left in `train()` mode, phase 1 plateaued in the low 70s; with the normalization layers held in `eval()` mode, at the pretrained statistics, it reaches the mid 80s. The `freeze_bn` flag will tell our loop which regime we are in.
-
-:::
-
-## The same loop
-
-Everything else is [the loop of the previous section](pt2_training.qmd), copied with one change: the number of epochs and the checkpoint path become arguments. The autocast gate comes along unchanged (bf16 stays off on this Turing GPU, [for the measured reason](pt2_training.qmd)):
-
-```{python}
-use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability()[0] >= 8
-```
-
-```{python}
-def make_scheduler(max_epochs):
-    """Warmup (1 epoch) + cosine decay, recomputed for each phase."""
-    warmup = len(train_loader)  # 1 epoch in steps
-    total_steps = max_epochs * len(train_loader)
-
-    def lr_lambda(step):
-        if step < warmup:
-            return (step + 1) / warmup
-        progress = (step - warmup) / (total_steps - warmup)
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
-
-    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-```
-
-```{python}
-def train_epoch():
-    model.train()
-    if freeze_bn:  # phase 1: the pretrained normalization stays put too
-        for m in model.modules():
-            if isinstance(m, nn.BatchNorm2d):
-                m.eval()
-    loss_metric = MeanMetric().to(device)
-    for x, y in train_loader:
-        x = x.to(device, non_blocking=True)
-        y = y.to(device, non_blocking=True)
-        optimizer.zero_grad()
-        with torch.autocast(
-            device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
-        ):
-            loss = loss_fn(model(x), y)
-        loss.backward()
-        nn.utils.clip_grad_norm_(trainable, 1.0)
-        optimizer.step()
-        scheduler.step()
-        loss_metric.update(loss.detach(), weight=x.size(0))
-    return loss_metric.compute().item()
-
-def evaluate():
-    model.eval()
-    loss_metric = MeanMetric().to(device)
-    acc_metric = MulticlassAccuracy(num_classes=10).to(device)
-    for x, y in val_loader:
-        x = x.to(device, non_blocking=True)
-        y = y.to(device, non_blocking=True)
-        with torch.inference_mode():
-            logits = model(x)
-            preds = logits.argmax(dim=1)
-        loss_metric.update(loss_fn(logits, y), weight=x.size(0))
-        acc_metric.update(preds, y)
-    return loss_metric.compute().item(), acc_metric.compute().item()
-
-def fit(max_epochs, ckpt_path, patience=4):
-    global scheduler
-    scheduler = make_scheduler(max_epochs)
-    history = {"train_loss": [], "val_loss": [], "val_acc": []}
-    best_acc, wait = 0.0, 0
-    for epoch in range(1, max_epochs + 1):
-        t0 = time.perf_counter()
-        train_loss = train_epoch()
-        val_loss, val_acc = evaluate()
-        history["train_loss"].append(train_loss)
-        history["val_loss"].append(val_loss)
-        history["val_acc"].append(val_acc)
-        marker = ""
-        if val_acc > best_acc:
-            best_acc, wait = val_acc, 0
-            torch.save(
-                {"model": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
-                ckpt_path,
-            )
-            marker = " *"
-        else:
-            wait += 1
-        print(f"epoch {epoch:2d}  train {train_loss:.3f}  val {val_loss:.3f}  "
-              f"acc {val_acc:5.1%}  {time.perf_counter() - t0:4.1f} s{marker}")
-        if wait >= patience:
-            print(f"early stop: no improvement for {patience} epochs")
-            break
-    return history
-```
-
-- `make_scheduler` returns a fresh schedule per phase: `LambdaLR` holds a reference to the optimizer, so each phase's new optimizer gets its own.
-- Clipping and the metric bookkeeping are [as before](pt2_training.qmd).
-
-Phase 1, six epochs:
-
-```{python}
-history_fe = fit(6, root / "best_fe.pt")
-```
-
-The frozen model settles in the mid 80s: past the from-scratch baseline already, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase's job.
-
-## Phase 2: fine-tune everything
-
-Now that the head produces sensible scores, gradients through the whole network are meaningful (a randomly-initialized head would have shredded the pretrained features). We unfreeze, start from the best phase-1 weights, and retrain with **differential learning rates**: the pretrained backbone gets a small rate (its features need gentle adjustments), the head keeps a larger one (it is still the fastest learner):
-
-```{python}
-model.load_state_dict(torch.load(root / "best_fe.pt", weights_only=True)["model"])
-for p in model.parameters():
-    p.requires_grad_(True)
-freeze_bn = False  # the whole network, normalization included, adapts now
-optimizer = torch.optim.AdamW(
-    [
-        {"params": [p for n, p in model.named_parameters() if not n.startswith("fc")], "lr": 1e-4},
-        {"params": model.fc.parameters(), "lr": 1e-3},
-    ],
-    weight_decay=0.01,
-)
-trainable = [p for p in model.parameters() if p.requires_grad]  # now all of them
-```
-
-```{python}
-history_ft = fit(5, root / "best_ft.pt")
-```
-
-The epochs are slower (backward now runs through the whole network) and the gains come in smaller steps: this is refinement, not a jump. But the validation accuracy climbs into the middle 90s, where the from-scratch baseline's 81% looks like a warm-up.
-
-```{python}
-ckpt = torch.load(root / "best_ft.pt", weights_only=True)
-print(f"best epoch: {ckpt['epoch']}  val acc: {ckpt['val_acc']:.1%}")
-```
-
-## The payoff
-
-The learning curves of the fine-tuning phase, for the record:
-
-```{python}
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9, 3.5))
-epochs = range(1, len(history_ft["train_loss"]) + 1)
-ax1.plot(epochs, history_ft["train_loss"], label="train")
-ax1.plot(epochs, history_ft["val_loss"], label="validation")
+for phase, start in (("phase 1", 1), ("phase 2", n1 + 1)):
+    h = history[phase]
+    epochs = range(start, start + len(h["val_acc"]))
+    ax1.plot(epochs, h["train_loss"], "--", label=f"train, {phase}")
+    ax1.plot(epochs, h["val_loss"], label=f"validation, {phase}")
+    ax2.plot(epochs, h["val_acc"], "o-", label=phase)
+for ax in (ax1, ax2):
+    ax.axvline(n1 + 0.5, color="grey", linewidth=0.8)  # phase 2 starts here
+ax2.axhline(0.809, color="grey", linewidth=0.8, linestyle=":")  # from-scratch CNN
 ax1.set_xlabel("epoch")
 ax1.set_ylabel("cross-entropy loss")
-ax1.legend()
-ax2.plot(epochs, history_ft["val_acc"])
+ax1.set_ylim(0, 1)
+ax1.legend(fontsize=8)
 ax2.set_xlabel("epoch")
 ax2.set_ylabel("validation accuracy")
+ax2.legend(fontsize=8, loc="lower right")
 ```
 
-<br>Compare the two models of the course so far:
+<br>The vertical line marks the start of phase 2 and the dotted line is the accuracy of the from-scratch CNN:
+
+- After two epochs on 5,130 parameters, the frozen ResNet-18 beats the CNN that trained 15 epochs on all of its 95,000 parameters. The pretrained features are that good, even at the wrong resolution.
+- Phase 2 starts from these weights and climbs to 96%: the backbone now adapts its features to satellite images, which is exactly what it could not do while frozen.
+- The training and validation losses stay close to each other throughout: no overfitting in sight, even with a model more than 100 times larger than our CNN. Augmentation and early stopping do their part, and pretrained features generalize well.
+
+Compare the two models of the course so far:
 
 - [From scratch](pt2_training.qmd): 94,538 parameters, 15 epochs, about 81% validation accuracy. One image in five is misclassified.
-- Fine-tuned ResNet-18: 11.2 million parameters of which we first trained 5,130, then all of them, 11 epochs total, validation accuracy around 96%. One image in twenty-five is misclassified.
+- Fine-tuned ResNet-18: 11.2 million parameters of which we first trained 5,130, then all of them, 11 epochs total, validation accuracy of about 96.2%. One image in twenty-six is misclassified.
 
 The error rate fell about fivefold, and this on 64-pixel inputs, at a fraction of the original training data. The authors of EuroSAT report 98.6% by fine-tuning the larger ResNet-50 at the full 224-pixel resolution [@8736785]: with more compute, the same recipe climbs further. Starting from pretrained weights is the single highest-leverage move in applied deep learning: nothing else in this course, from `torch.compile` to multi-GPU training, changes results as much. [The next section](pt2_evaluation.qmd) looks at what the remaining errors actually are.
 
@@ -311,14 +461,7 @@ The same loop ran both models. Swap the model, keep everything else, and the mac
 
 ## timm: the wider catalog
 
-Torchvision carries the classics; [timm](https://github.com/huggingface/pytorch-image-models) is the catalog: tens of thousands of image models with trained weights, wrapped in one interface. A taste:
-
-```{python}
-for name in timm.list_models("resnet18*"):
-    print(name)
-```
-
-Each suffix is a training recipe, in the same spirit as torchvision's weights enums. Creating a model for our task is one line:
+Torchvision carries the classics; [timm](https://github.com/huggingface/pytorch-image-models) is the catalog: over a thousand model architectures, offered with about 1,800 sets of trained weights in the version we use, all behind one interface. For ResNet-18 alone, `timm.list_models("resnet18*", pretrained=True)` returns 9 entries (`resnet18.a1_in1k`, `resnet18.gluon_in1k`, `resnet18d.ra2_in1k`, ...): each suffix is a training recipe, in the same spirit as torchvision's weights enums. Creating a model for our task is one line:
 
 ```{.python}
 model = timm.create_model("resnet18.a1_in1k", pretrained=True, num_classes=10)
@@ -327,6 +470,7 @@ model = timm.create_model("resnet18.a1_in1k", pretrained=True, num_classes=10)
 - `num_classes=10` swaps the head automatically.
 - The recipe's preprocessing (input size, interpolation, mean and std) is available through `timm.data.resolve_model_data_config(model)` and `timm.data.create_transform`, so you can match it exactly when you want to.
 - More modern architectures (convnext, efficientnet, vision transformers) are the same call away, at the cost of larger downloads and slower epochs.
+- The weights are downloaded through the Hugging Face Hub: see [the zero-shot section](pt2_zero_shot.qmd) for where the cache lives.
 
 For guidance on finding and choosing models, see our workshop [Finding and using pre-trained models](../pt/ws_pretrained_models.qmd) and our webinar [Pretrained models for upscaling](../pt/wb_upscaling.qmd).
 
@@ -342,23 +486,21 @@ Your turn:
 
 :::
 
-Our phase 2 used differential learning rates (backbone 1e-4, head 1e-3). Retrain phase 2 with a single rate of 1e-4 for all parameters, and compare the validation accuracy and the learning curves with ours.
+Our phase 2 used differential learning rates (backbone 1e-4, head 1e-3). Retrain phase 2 with a single rate of 1e-4 for all parameters, and compare the validation accuracy of each epoch with ours.
 
-- Hint: reload the phase-1 checkpoint into a fresh `resnet18` first, or your run continues from our trained weights.
-- Hint: watch the early epochs: a uniform small rate slows the head down before it helps the backbone.
+- First hint: in [finetune.py]{.codelike}, replace the two parameter groups of the phase 2 optimizer by `model.parameters()`.
+- Second hint: save to another checkpoint than [best_ft.pt]{.codelike}: the evaluation of [the next section](pt2_evaluation.qmd) uses ours.
 
-<!-- ```{python} -->
-<!-- model = resnet18(weights=weights).to(device) -->
-<!-- model.fc = nn.Linear(512, 10).to(device) -->
-<!-- model.load_state_dict(torch.load(root / "best_fe.pt", weights_only=True)["model"]) -->
+<!-- In finetune.py, phase 2: -->
 <!-- optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0.01) -->
-<!-- history_uni = fit(5, root / "best_uni.pt") -->
-<!-- ``` -->
+<!-- trainable = [p for p in model.parameters() if p.requires_grad] -->
+<!-- history_uni = fit(optimizer, trainable, 5, root / "best_uni.pt") -->
 
-<!-- The uniform rate lands within a point or so of the differential -->
-<!-- version on this task: EuroSAT is easy enough that the recipe is -->
-<!-- forgiving. The learning curves tell the subtler story: the head -->
-<!-- (held at 1e-4 instead of 1e-3) converges more slowly at the start. -->
-<!-- On harder tasks, and with deeper backbones, the gap widens. -->
+<!-- On my laptop, the uniform rate gave 88.8, 94.0, 95.4, 96.4, and 96.4% over -->
+<!-- the 5 epochs, against 86.1, 93.2, 95.2, 95.3, and 96.3% for the differential -->
+<!-- version: the two recipes land within a fraction of a point of each other, and -->
+<!-- their epoch-to-epoch differences are of the order of the run-to-run noise. -->
+<!-- EuroSAT is easy enough that the recipe is forgiving. On harder tasks, and -->
+<!-- with deeper backbones, the choice of learning rates matters more. -->
 
 ::::
