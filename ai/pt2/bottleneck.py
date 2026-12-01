@@ -1,12 +1,12 @@
-import math  # for the cosine schedule
+import statistics  # to average the GPU utilization samples
+import threading  # to sample the GPU utilization in a background thread
 import time  # to time epochs
 from pathlib import Path
 
+import pynvml  # to read the GPU utilization
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Subset
-from torchmetrics import MeanMetric
-from torchmetrics.classification import MulticlassAccuracy
 from torchvision.datasets import EuroSAT
 from torchvision.transforms import v2 as T
 
@@ -35,12 +35,28 @@ class Net(nn.Module):
         return self.layers(x)
 
 
+def sample_gpu_util(gpu, samples, stop, interval=0.1):
+    """Append the GPU utilization (in %) to samples every interval s until stop is set."""
+    if gpu is None:  # no NVIDIA GPU: nothing to sample
+        return
+    while not stop.wait(interval):
+        samples.append(pynvml.nvmlDeviceGetUtilizationRates(gpu).gpu)
+
+
 def main():
     device = (
         torch.accelerator.current_accelerator()
         if torch.accelerator.is_available()
         else torch.device("cpu")
     )
+
+    # nvidia-ml-py only reads CUDA GPUs: without one, only epoch times are reported
+    gpu = None
+    if device.type == "cuda":
+        pynvml.nvmlInit()
+        # NVML ignores CUDA_VISIBLE_DEVICES, so our GPU is matched by UUID, not by index
+        uuid = str(torch.cuda.get_device_properties(device).uuid)
+        gpu = pynvml.nvmlDeviceGetHandleByUUID(f"GPU-{uuid}")
 
     root = Path("data")
     IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
@@ -70,11 +86,15 @@ def main():
             shuffle=True,
             generator=torch.Generator().manual_seed(42),
             num_workers=num_workers,
-            persistent_workers=num_workers > 0,  # keeps workers alive
-            prefetch_factor=4,
             pin_memory=True,
         )
         for epoch in range(2):  # warmup, then the timed epoch
+            samples = []  # GPU utilization (%) sampled during the epoch
+            stop = threading.Event()  # set at the end of the epoch to stop the sampler
+            sampler = threading.Thread(
+                target=sample_gpu_util, args=(gpu, samples, stop), daemon=True
+            )
+            sampler.start()
             t0 = time.perf_counter()
             for x, y in loader:
                 x = x.to(device, non_blocking=True)
@@ -83,10 +103,17 @@ def main():
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
+            elapsed = time.perf_counter() - t0
+            stop.set()
+            sampler.join()
             if epoch:
-                print(
-                    f"num_workers={num_workers}: {time.perf_counter() - t0:5.1f} s/epoch"
-                )
+                report = f"num_workers={num_workers}: {elapsed:5.1f} s/epoch"
+                if samples:
+                    report += f", GPU util {statistics.mean(samples):3.0f}%"
+                print(report)
+
+    if gpu is not None:
+        pynvml.nvmlShutdown()
 
 
 if __name__ == "__main__":
