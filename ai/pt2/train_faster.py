@@ -64,8 +64,6 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 8,
-        "pin_memory": torch.accelerator.is_available(),
-        "persistent_workers": True,
     }
     train_loader = DataLoader(
         train,
