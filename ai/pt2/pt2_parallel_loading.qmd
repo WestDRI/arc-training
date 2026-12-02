@@ -61,7 +61,31 @@ The optimum depends on the balance between:
 
 Once the workers keep up with the loop, additional workers don't bring anything. So the meaningful test is to time epochs of the real training loop with increasing numbers of workers, and to stop when the epochs stop getting faster. If the accelerator is still idle at that point, the limit is elsewhere (e.g. saturated CPUs or slow storage), not in the number of workers.
 
-Let's create a simpler version of [train.py]{.codelike} (let's call it [bottleneck.py]{.codelike}) which trains the model for two epochs and play with data loading configurations:
+Let's wrap a simpler version of [the code we developed earlier](pt2_model.qmd) in a script (let's call it [bottleneck.py]{.codelike}) which trains the model for two epochs and plays with data loading configurations.
+
+:::{.notenoit}
+
+To create the file, you can use `nano` or the text editor of your choice:
+
+```{.bash}
+nano bottleneck.py
+```
+
+:::
+
+There is something that we need to change though. In a Python script, code that creates DataLoaders with workers must sit [under the main guard](https://docs.python.org/3/library/__main__.html#idiomatic-usage):
+
+```{.python}
+if __name__ == "__main__":
+```
+
+Without it, worker startup re-imports your script: module-level code runs again and the run crashes with a `RuntimeError`. A standard way to handle this is to bring the setup and our three functions inside a `main()` function and run that that function under the guard.
+
+:::{.note}
+
+Jupyter notebook cells are immune to this which is why we didn't have to worry about this until now.
+
+:::
 
 :::{.callout-note collapse="true"}
 
@@ -605,7 +629,7 @@ First few labels: tensor([7, 2, 9, 7, 8, 1, 1, 9])
 
 Augmented, normalized, shuffled batches of tensors now flow at steady state.
 
-Let's edit [train.py]{.codelike} with the new loader arguments. Additionally, we can save the training history to file so that we can plot it later:
+Now, let's create a [train.py]{.codelike} script with [the code we developed earlier](pt2_model.qmd) modified with the new loader arguments. Additionally, we can save the training history to file so that we can plot it later:
 
 :::{.callout-note collapse="true"}
 
