@@ -173,6 +173,7 @@ def main():
             if wait >= patience:
                 print(f"early stop: no improvement for {patience} epochs")
                 break
+        torch.save(history, root / "history.pt")
         return history, best_epoch, best_acc
 
     fit()  # returns history, best_epoch, best_acc
