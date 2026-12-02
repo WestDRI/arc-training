@@ -25,13 +25,13 @@ mlflow.log_params(
 mlflow.log_metric("val_acc", val_acc, step=epoch)
 ```
 
-The payoff is comparability: every run's parameters and curves side by side, filtered and searchable, instead of scrollback. Our [notes on running TensorBoard as a cluster job](../pt/pt_hpc.qmd) predate this; the tracker we teach today is MLflow.
+The payoff is comparability: every run's parameters and curves side by side, filtered and searchable.
 
 ## Safetensors
 
-`torch.save` serializes with pickle, and pickle loads can execute code: never open a checkpoint from a source you do not trust ([we kept `weights_only=True` on every `torch.load`](pt2_model.qmd#the-best-checkpoint) for that reason). [Safetensors](https://github.com/huggingface/safetensors) is the safe, fast alternative the ecosystem has settled on: a format that can only hold named tensors (plus metadata you choose), and therefore cannot carry code. It is the default on the Hugging Face Hub.
+`torch.save` serializes with [pickle](https://docs.python.org/3/library/pickle.html), and pickle loads can execute code: never open a checkpoint from a source you do not trust ([we kept `weights_only=True` on every `torch.load`](pt2_model.qmd#the-best-checkpoint) for that reason). [Safetensors](https://github.com/huggingface/safetensors) is the safe, fast alternative the ecosystem has settled on: a format that can only hold named tensors (plus metadata you choose), and therefore cannot carry code. It is the default on the Hugging Face Hub.
 
-Converting our fine-tuned model takes a few lines (serialization is a CPU affair: no accelerator needed):
+Converting our fine-tuned model takes a few lines (serialization is a CPU affair, so no accelerator needed):
 
 :::{.callout-note collapse="true"}
 
@@ -75,8 +75,8 @@ if __name__ == "__main__":
 :::
 
 - `map_location="cpu"`: the file was saved on a GPU. This loads its tensors on the CPU whatever the machine, and the script thus runs on a node without a GPU.
-- `.contiguous().cpu()` because safetensors writes raw memory: tensor data must be contiguous and on the CPU.
-- `metadata` is your space for provenance: validation score, epoch, git commit, anything that helps future-you. The values must be strings.
+- `.contiguous().cpu()`: because safetensors writes raw memory, tensor data must be contiguous and on the CPU.
+- `metadata`: your space for provenance (validation score, epoch, git commit, anything that helps future-you). The values must be strings.
 - `load_file()` brings everything back. `safe_open()` reads the metadata, or single tensors, without loading the whole file: handy for very large models.
 
 Run it on a CPU node of the training cluster:
@@ -111,20 +111,18 @@ Metadata: {'val_acc': '0.963', 'epoch': '5'}
 Shape of one tensor, without loading it: [10, 512]
 ```
 
-The weights made the round trip intact, and the metadata travelled along: here, the validation accuracy and the epoch of the best checkpoint. The accuracy differs slightly between the 2 machines because each fine-tuned its own model.
+The weights made the round trip intact, and the metadata (here, the validation accuracy and the epoch of the best checkpoint) travelled along. The accuracy differs slightly between the 2 machines because each fine-tuned its own model.
 
 ## A reproducibility checklist
 
-Roughly in order of how often each one actually saves people:
-
 1. **The seed**: set it ([we did, on every page](pt2_intro.qmd)), and know its limits: cuDNN picks nondeterministic kernels, and a different GPU gives different floating-point sums. `torch.use_deterministic_algorithms(True)` exists, costs performance, and still does not span hardware. What is achievable is a reproducible *protocol*: same code, data, versions, seed, same trajectory up to noise.
-2. **The environment**: on your machine, the `uv.lock` file pins every version (ours lives beside this page's source) and `uv sync` rebuilds the environment exactly. We cover this in our webinar on [uv](../../tools/wb_uv_content.qmd). On the clusters, where the environment is a virtual environment built with `pip`, keep the list of the installed versions in a file:
+2. **The environment**: on your machine, if you use uv, the `uv.lock` file pins every version (so put it under version control) and `uv sync` rebuilds the environment exactly. On the clusters, where the environment is a virtual environment built with `pip`, keep the list of the installed versions in a file:
 
     ```{.bash}
     python -m pip freeze > requirements.txt
     ```
 
-    Record the hardware too: `torch.version.cuda`, the GPU model. It belongs in any report.
+    Record the CUDA version (`torch.version.cuda`) and the GPU model. They belong in any report.
 3. **The data**: our split is in `split.pt`, but which images were in it depends on the seed and the torch version that drew it. For data that evolves, [version it like code](/tools/wb_dvc.qmd).
 4. **The code**: put the git commit hash in the checkpoint (or its metadata, as above). One line:
 
@@ -138,10 +136,10 @@ Roughly in order of how often each one actually saves people:
 
 Sharing a trained model is more than uploading weights. The community format is the [model card](https://huggingface.co/docs/hub/model-cards): what the model is, what it was trained on, [how well it does on which data](pt2_evaluation.qmd), what it should and should not be used for, and under which licence. Datasets get the equivalent dataset card.
 
-Licences deserve the last word because they are the part that bites:
+Finally, licences:
 
 - EuroSAT is distributed under MIT: permissive, commercial use allowed. Not everything is.
-- Pretrained weights keep their own licence, independent of the code: some of the backbones you will meet in [timm](pt2_transfer.qmd) are research-only, some forbid commercial use, and a model you fine-tune from them inherits the restriction.
+- Pretrained weights keep their own licence, independent of the code: some of the backbones in [timm](pt2_transfer.qmd) are research-only, some forbid commercial use, and a model you fine-tune from them inherits the restriction.
 
 Before you publish a fine-tune, the checklist is: your data's licence allows it, the base model's licence allows it, and the card says both.
 
@@ -153,22 +151,17 @@ Your turn:
 
 :::
 
-Convert the from-scratch baseline ([best.pt]{.codelike}) to safetensors with metadata that includes the hash of the current git commit, then verify the round trip.
+Convert the from-scratch baseline ([best.pt]{.codelike}) to safetensors with some metadata of your choice, then verify the round trip.
 
 - First hint: the checkpoint stores the whole `state["model"]` dict; metadata values must be strings.
-- Second hint: `git rev-parse HEAD` prints the hash of the current commit (when run inside a git repository).
 
-<!-- import subprocess  # to read the git commit hash -->
-<!-- commit = subprocess.check_output( -->
-<!--     ["git", "rev-parse", "--short", "HEAD"], text=True -->
-<!-- ).strip() -->
 <!-- save_file( -->
 <!--     {k: v.contiguous().cpu() for k, v in state["model"].items()}, -->
 <!--     root / "best.safetensors", -->
-<!--     metadata={"val_acc": f"{state['val_acc']:.3f}", "commit": commit}, -->
+<!--     metadata={"val_acc": f"{state['val_acc']:.3f}"}, -->
 <!-- ) -->
 
 <!-- The file is about the same size as the .pt checkpoint, loads with load_file, -->
-<!-- and safe_open reports the val_acc and the commit in the metadata. -->
+<!-- and safe_open reports the val_acc and any other metadata. -->
 
 ::::
