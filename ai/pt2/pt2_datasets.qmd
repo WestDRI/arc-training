@@ -299,15 +299,26 @@ This is useful to inspect datasets without downloading them, to save storage spa
 
 ## Torchvision vs HF datasets
 
-While both are equally convenient, there are key differences in design philosophies, file formats, and caching architectures between Torchvision and Hugging Face datasets that can lead to massive differences in disk usage and speed.
+Both are equally convenient, but they do not store the images the same way, and this has consequences for disk usage and, on some filesystems, for speed.
 
-For our dataset, the Torchvision files take up ~90 MiB of storage, while the Hugging Face files take up ~770 MiB.
+For our dataset, the Torchvision files take up ~90 MiB of storage, while the Hugging Face files take up ~350 MiB, and each new version of the `map()` function adds a 100 MiB cache file.
 
-But this difference in storage comes with an efficiency trade-off: Torchvision datasets are designed to save bandwidth and storage for standard vision benchmarks, whereas Hugging Face datasets are engineered for high-performance data processing, random access, and zero-copy memory mapping.
+**Torchvision** keeps a dataset in its distribution format. For EuroSAT, it downloads a zip file and extracts it into 27,000 JPEG files, one per image.
 
-**Torchvision** downloads datasets in their native, highly compressed distribution formats such as `.tar`, `.zip`, `.gz`, or raw PNG/JPEG images. PyTorch reads these archives directly or extracts them minimally.
+**Hugging Face** converts and caches datasets into **Apache Arrow** files: one memory-mapped file per split. This copy is larger because it stores the images as PNG instead of JPEG. The memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory: instead of loading a 50 GB dataset into your physical RAM (which would crash your computer), your script reads it straight from disk as if it were in memory.
 
-**Hugging Face** converts and caches datasets into **Apache Arrow** files. Arrow is an in-memory columnar format optimized for blazing-fast data retrieval, filtering, and machine learning pipelines. This layout sacrifices storage space to maximize read speed and minimize CPU overhead during training. Additionally, the memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory: instead of loading a 50 GB dataset into your physical RAM (which would crash your computer), your script reads it straight from disk as if it were in memory. For this to work efficiently without massive CPU stuttering, the data on disk must be structured in a predictable, aligned layout rather than being tightly squeezed inside a compressed archive that requires sequential decompression.
+In both layouts, the images stay compressed: each one is decoded on the CPU every time it is read. What the Arrow layout removes is the file access, since the data is read from a single file instead of one file being opened per image. How much this is worth depends on the storage:
+
+|  | Laptop (local disk) | Training cluster (shared filesystem) |
+| :--- | :--- | :--- |
+| Open one JPEG file | 5 µs | 280 µs |
+| Read one item from the Arrow file | 65 µs | 65 µs |
+| Decode one JPEG image | 130 µs | 140 µs |
+| Decode one PNG image | 225 µs | 220 µs |
+
+On a local disk, opening files costs almost nothing and the JPEG copy is the faster one: with the training transforms of [the preprocessing section](pt2_augmentation.qmd), loading one image takes about 1.0 ms through Torchvision against 1.2 ms through the Arrow cache. On the shared filesystem of our training cluster, opening files is the expensive part and the order reverses: 1.3 ms against 1.0 ms.
+
+We keep the Torchvision copy for the rest of the course: its JPEG images are quicker to decode, and the split and the results of the next sections are based on it.
 
 ## Custom Dataset
 
