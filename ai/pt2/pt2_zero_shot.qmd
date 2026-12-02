@@ -153,9 +153,15 @@ export HF_HUB_CACHE=/project/def-sponsor00/hub  # share the download, as in the 
 srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python zero_shot.py
 ```
 
-:::{.note}
+:::{.info}
 
-This takes under a minute on a GPU node. When both GPU nodes are taken, the script also runs on a CPU node, in about 2.5 minutes with 3 CPUs and with the same results:
+The run takes about 30 seconds on a GPU node, but the script saves its results to a file in our shared root folder: if 2 people run it in parallel, there could be conflicts writing to the same file.
+
+:::
+
+:::{.notenoit}
+
+When both GPU nodes are taken, the script also runs on a CPU node, in about 2.5 minutes with 3 CPUs and with the same results:
 
 ```{.bash}
 srun --mem=11500 --cpus-per-task=3 python zero_shot.py
@@ -168,7 +174,6 @@ srun --mem=11500 --cpus-per-task=3 python zero_shot.py
 This is what I got on the training cluster:
 
 ```
-blobs datasets--blanchon--EuroSAT_RGB CACHEDIR.TAG
 Torch version: 2.14.1
 Device: cuda
 CLIP: 151M parameters
@@ -243,21 +248,50 @@ A standard trick we are skipping: **prompt ensembling**, averaging the text embe
 
 ## Where does it break?
 
-Per-class recall shows the shape of the failure much better than the 39% average. Run these cells in a notebook to draw it:
+Per-class recall shows the shape of the failure much better than the 39% average. Back in a JupyterHub session, we can draw it.
 
-```{python}
-from pathlib import Path
+:::{.note}
 
-import torch
-from matplotlib import pyplot as plt
+The recalls get loaded from the [zero_shot.pt]{.codelike} file saved by the script.
+
+:::
+
+:::{.notenoit}
+
+If you don't want to switch back to JupyterHub, you can save the plot to file instead with `fig.savefig('zero_shot_recall.png')` and then [transfer it to your machine](/bash/intro_transfer.qmd) with (from a terminal *on your machine*):
+
+```{.bash}
+scp <username>@<hostname>:/remote/path/file /local/path
 ```
+
+:::{.example}
+
+Example:
+
+:::
+
+```{.bash}
+scp userxx@xxx.xxx.xxx:pytorch_course/zero_shot_recall.png .
+```
+
+:::
 
 ```{python}
 #| echo: false
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import torch
+
 root = Path("data")
 ```
 
 ```{.python}
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import torch
+
 root = Path("/project/def-sponsor00/data")
 ```
 
@@ -275,7 +309,7 @@ ax.set_xlim(0, 1)
 - Classes whose names describe scenes that fill web photo captions do fine: residential neighbourhoods (86% found), industrial buildings (74%), highways (67%).
 - Classes whose names are remote-sensing jargon collapse: "herbaceous vegetation" is not how anyone captions an image (0.3% found), and SeaLake, trivially easy for every trained model in this course, is nearly never predicted by CLIP (7%). The classifier is only as good as the meeting point between our vocabulary and the model's training captions.
 
-This is [domain shift](https://en.wikipedia.org/wiki/Domain_adaptation) in its plainest form, and the field answers it the same way each time: fine-tune the multimodal model on domain data. Remote-sensing CLIPs exist (see for instance [RemoteCLIP](https://github.com/RemoteCLIP/RemoteCLIP)), built with exactly the recipe of our transfer-learning section, one level up.
+This is [domain shift](https://en.wikipedia.org/wiki/Domain_adaptation) in its plainest form, and the field answers it the same way each time: fine-tune the multimodal model on domain data. Remote-sensing CLIPs exist (see for instance [RemoteCLIP](https://github.com/ChenDelong1999/RemoteCLIP)), built with exactly the recipe of our transfer-learning section, one level up.
 
 ## When to reach for zero-shot
 

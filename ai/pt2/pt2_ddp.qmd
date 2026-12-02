@@ -370,13 +370,27 @@ srun --mem=7700 --cpus-per-task=2 torchrun --nproc-per-node 2 train_ddp.py
 This is what I got on the training cluster (one CPU node, 2 processes on 2 CPUs, about 70 s per epoch):
 
 ```
-{{OUT:ddp_2cpu_cluster}}
+Torch version: 2.14.1
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: False
+epoch  1  train 1.805  val 1.363  acc 50.3%  lr 1.00e-03  73.8 s *
+epoch  2  train 1.256  val 1.200  acc 56.8%  lr 0.00e+00  68.0 s *
 ```
 
 And with 2 processes on the CPUs of my laptop:
 
 ```
-{{OUT:ddp_cpu_laptop}}
+Torch version: 2.13.0+cu130
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: False
+epoch  1  train 1.809  val 1.373  acc 50.2%  lr 1.00e-03  73.0 s *
+epoch  2  train 1.248  val 1.195  acc 56.8%  lr 0.00e+00  69.4 s *
 ```
 
 No speedup to measure here, but every mechanism is exercised: 169 training batches and 2,700 validation images per rank, one line per epoch, and an accuracy computed over both ranks' shares.
@@ -432,21 +446,72 @@ srun bash ddp.sh
 This is what I got when I ran it on the 2 GPU nodes of the training cluster:
 
 ```
-{{OUT:ddp_2gpu_cluster}}
+Torch version: 2.14.1
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: True
+epoch  1  train 1.805  val 1.360  acc 50.7%  lr 1.00e-03  31.1 s *
+epoch  2  train 1.241  val 1.138  acc 59.3%  lr 9.87e-04   8.3 s *
+epoch  3  train 1.014  val 0.952  acc 66.8%  lr 9.50e-04   7.0 s *
+epoch  4  train 0.885  val 0.873  acc 68.4%  lr 8.91e-04   6.6 s *
+epoch  5  train 0.800  val 0.796  acc 72.1%  lr 8.12e-04   7.1 s *
+epoch  6  train 0.762  val 0.774  acc 72.6%  lr 7.17e-04   7.0 s *
+epoch  7  train 0.705  val 0.815  acc 70.9%  lr 6.11e-04   6.7 s
+epoch  8  train 0.679  val 0.763  acc 73.5%  lr 5.00e-04   6.6 s *
+epoch  9  train 0.647  val 0.642  acc 77.6%  lr 3.89e-04   6.5 s *
+epoch 10  train 0.630  val 0.648  acc 77.1%  lr 2.83e-04   6.5 s
+epoch 11  train 0.612  val 0.668  acc 76.4%  lr 1.88e-04   6.6 s
+epoch 12  train 0.601  val 0.666  acc 76.7%  lr 1.09e-04   6.6 s
+epoch 13  train 0.588  val 0.667  acc 76.9%  lr 4.95e-05   6.4 s
+early stop: no improvement for 4 epochs
 ```
 
-TODO-DDP-2GPU-PROSE
+:::{.note}
+
+torchrun ends with a burst of warnings (a `TCPStore` error followed by stack frames and a message about the rendezvous): the first node closed the rendezvous before the second one was done with it. The run is complete and these warnings are harmless.
+
+:::
+
+Three things to read in these numbers:
+
+- **The epochs are 1.8 times faster**: 6.6 s against the 12 s of [the single-GPU training](pt2_training.qmd). Before congratulating the GPUs, look for the reason: on the training cluster, [the data pipeline is the bottleneck](pt2_parallel_loading.qmd) (a batch arrives every 30 ms and the GPU step lasts 9 ms), so taking a second node mostly doubled the number of worker processes decoding images. The averaging of the gradients itself hides under the loading.
+- **The model is worse: 77.6% against 81%.** The effective batch doubled (128 images per update) while the learning rate stayed the same, and an epoch now makes half as many updates: 169 per rank instead of 338. The run stopped early, at epoch 13. DDP is not at fault: this is the rule [below](#what-to-expect) being broken. With 32 images per rank instead of 64, the effective batch is the one of the single-GPU run and so is the model: I then got 80.9% after 15 epochs, the accuracy of [the training section](pt2_training.qmd), in 7 s per epoch. The speedup stayed.
+- **The first epoch is slow** (31 s): it pays the usual one-time costs, plus the connection between the two nodes.
 
 For reference, the same launcher on a single GPU node of the training cluster (`srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 bash ddp.sh`):
 
 ```
-{{OUT:ddp_1gpu_cluster}}
+Torch version: 2.14.1
+World size: 1
+Backend: gloo
+Train batches per rank: 338
+Validation images per rank: 5400
+Use of mixed precision: True
+epoch  1  train 1.709  val 1.434  acc 48.2%  lr 1.00e-03  18.1 s *
+epoch  2  train 1.130  val 1.033  acc 64.0%  lr 9.87e-04  12.9 s *
+epoch  3  train 0.916  val 0.983  acc 64.3%  lr 9.50e-04  13.3 s *
+epoch  4  train 0.802  val 0.718  acc 74.4%  lr 8.91e-04  13.5 s *
+epoch  5  train 0.724  val 0.734  acc 73.5%  lr 8.12e-04  13.6 s
+epoch  6  train 0.685  val 0.740  acc 74.2%  lr 7.17e-04  12.9 s
+epoch  7  train 0.637  val 0.682  acc 75.4%  lr 6.11e-04  13.3 s *
+epoch  8  train 0.611  val 0.613  acc 78.5%  lr 5.00e-04  12.6 s *
+epoch  9  train 0.575  val 0.668  acc 76.5%  lr 3.89e-04  12.4 s
+epoch 10  train 0.553  val 0.540  acc 80.5%  lr 2.83e-04  13.6 s *
+epoch 11  train 0.539  val 0.557  acc 79.9%  lr 1.88e-04  13.1 s
+epoch 12  train 0.521  val 0.565  acc 79.9%  lr 1.09e-04  13.0 s
+epoch 13  train 0.507  val 0.524  acc 81.2%  lr 4.95e-05  12.4 s *
+epoch 14  train 0.497  val 0.519  acc 81.6%  lr 1.25e-05  12.3 s *
+epoch 15  train 0.491  val 0.518  acc 81.5%  lr 0.00e+00  13.9 s
 ```
+
+With a single GPU, the run matches [the training section](pt2_training.qmd): about 12 s per epoch and 81% accuracy. The DDP machinery costs nothing when there is nothing to distribute.
 
 ## What to expect
 
-- **Speedup under N.** With two GPUs, expect well under twice the throughput: communication grows with the number of GPUs. Measure, as always: our epochs [took seconds](pt2_training.qmd), so a few epochs per configuration are enough to compare.
-- **The effective batch doubles.** Two ranks × 64 images is a batch of 128 for the optimizer. [The usual rule](pt2_dataloaders.qmd#how-to-choose-the-batch-size), scaling the learning rate with the batch, applies, or keep the effective batch fixed by halving each rank's batch size.
+- **Speedup under N.** With two GPUs, expect well under twice the throughput on a model that keeps its GPU busy: the communication grows with the number of GPUs. Our run reached 1.8× for another reason (the data pipeline). Measure, as always: our epochs [took seconds](pt2_training.qmd), so a few epochs per configuration are enough to compare.
+- **The effective batch doubles.** Two ranks × 64 images is a batch of 128 for the optimizer. [The usual rule](pt2_dataloaders.qmd#how-to-choose-the-batch-size), scaling the learning rate with the batch, applies, or keep the effective batch fixed by halving each rank's batch size. On the training cluster, the second option gave back the 81% of the single-GPU run.
 - **Per-GPU memory does not drop.** DDP replicates the model; every GPU holds the whole thing (weights, gradients, optimizer state, and activations for its shard). When the model does not fit on one GPU, replication is the wrong strategy: that is [the next section](pt2_fsdp.qmd).
 
 ::::{.exo}

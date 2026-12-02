@@ -158,6 +158,12 @@ Run it:
 srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 python evaluate.py
 ```
 
+:::{.info}
+
+The run is short, but the script saves its predictions to a file in our shared root folder: if 2 people run it in parallel, there could be conflicts writing to the same file.
+
+:::
+
 :::{.notenoit}
 
 This script needs little compute. When the GPU nodes are taken, run it on a CPU node: with 3 CPUs, it takes 28 s on the training cluster and returns the same numbers.
@@ -222,23 +228,54 @@ The fine-tuned ResNet-18 misclassifies about 200 images of 5,400, against about 
 
 ## Confusion matrices
 
-A [confusion matrix](https://en.wikipedia.org/wiki/Confusion_matrix) shows where the errors go: the diagonal holds the correct calls, and every cell off it is a specific, named mistake. Let's plot one per model. As for the learning curves, run these cells in a notebook, for instance on [our JupyterHub](pt2_jh.qmd) as in the first part of the course, or on your machine:
+A [confusion matrix](https://en.wikipedia.org/wiki/Confusion_matrix) shows where the errors go: the diagonal holds the correct calls, and every cell off it is a specific, named mistake. Back in a JupyterHub session, we can plot one matrix per model.
 
-```{python}
-from pathlib import Path
+:::{.note}
 
-import torch
-from matplotlib import pyplot as plt
-from torchmetrics.classification import MulticlassConfusionMatrix
-from torchvision.datasets import EuroSAT
+The predictions get loaded from the [predictions.pt]{.codelike} file saved by the script.
+
+:::
+
+:::{.notenoit}
+
+If you don't want to switch back to JupyterHub, you can save the plots to file instead with `fig.savefig('confusion_matrices.png')` and then [transfer them to your machine](/bash/intro_transfer.qmd) with (from a terminal *on your machine*):
+
+```{.bash}
+scp <username>@<hostname>:/remote/path/file /local/path
 ```
+
+:::{.example}
+
+Example:
+
+:::
+
+```{.bash}
+scp userxx@xxx.xxx.xxx:pytorch_course/confusion_matrices.png .
+```
+
+:::
 
 ```{python}
 #| echo: false
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import torch
+from torchmetrics.classification import MulticlassConfusionMatrix
+from torchvision.datasets import EuroSAT
+
 root = Path("data")
 ```
 
 ```{.python}
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import torch
+from torchmetrics.classification import MulticlassConfusionMatrix
+from torchvision.datasets import EuroSAT
+
 root = Path("/project/def-sponsor00/data")
 ```
 
@@ -252,7 +289,8 @@ preds_ft = results["fine-tuned ResNet-18"][0]
 confusion = MulticlassConfusionMatrix(num_classes=10)
 cm_cnn = confusion(preds_cnn, targets)
 cm_ft = confusion(preds_ft, targets)
-print(cm_cnn.diagonal().sum().item(), "correct for the CNN,", cm_ft.diagonal().sum().item(), "for ResNet-18")
+print(cm_cnn.diagonal().sum().item(), "correct for the CNN")
+print(cm_ft.diagonal().sum().item(), "correct for ResNet-18")
 ```
 
 ```{python}
@@ -267,7 +305,9 @@ def plot_cm(ax, cm, title):
         for j in range(10):
             # white text on dark cells, black on light ones
             color = "white" if cm[i, j] > cm.max() / 2 else "black"
-            ax.text(j, i, int(cm[i, j]), ha="center", va="center", fontsize=7, color=color)
+            ax.text(
+                j, i, int(cm[i, j]), ha="center", va="center", fontsize=7, color=color
+            )
 
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 7))

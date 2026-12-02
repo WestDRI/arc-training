@@ -9,21 +9,21 @@ Training runs into two walls: not enough memory and not enough time. This course
 
 :::
 
-## Packages
+## Gradient accumulation
 
-```{python}
-import copy
+[We promised this one](pt2_dataloaders.qmd#how-to-choose-the-batch-size) when discussing batch sizes: when the batch you *want* does not fit in memory, simulate it with several smaller **microbatches** whose gradients add up. Since `backward()` [accumulates into `.grad`](pt2_intro.qmd#the-optimizer) by default, the mechanism is almost free. Let's check it on a tiny model with fake data:
+
+:::{.callout-note collapse="true"}
+
+## accumulation.py
+
+```{.python}
+import copy  # to duplicate the model before training it
 
 import torch
 from torch import nn
-from torch.utils.checkpoint import checkpoint
-```
 
-## Gradient accumulation
 
-[We promised this one](pt2_dataloaders.qmd) when discussing batch sizes: when the batch you *want* does not fit in memory, simulate it with several smaller **microbatches** whose gradients add up. Since `backward()` [accumulates into `.grad`](pt2_intro.qmd) by default, the mechanism is almost free:
-
-```{python}
 class Tiny(nn.Module):
     def __init__(self):
         super().__init__()
@@ -32,57 +32,98 @@ class Tiny(nn.Module):
     def forward(self, x):
         return self.net(x)
 
-torch.manual_seed(42)
-batch = torch.randn(64, 32)
-labels = torch.randint(0, 10, (64,))
-loss_fn = nn.CrossEntropyLoss()
-```
 
-The claim to verify: four microbatches of 16, each contributing `loss / 4`, produce the same gradients as one straight batch of 64. Same starting weights, so a copy of the model for each path:
+def main():
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
+    print(f"Torch version: {torch.__version__}\nDevice: {device}")
+    torch.manual_seed(42)
 
-```{python}
-reference = Tiny()
-accumulated = copy.deepcopy(reference)  # same starting weights as reference
+    # one batch of 64 fake samples, 32 features, 10 classes
+    batch = torch.randn(64, 32, device=device)
+    labels = torch.randint(0, 10, (64,), device=device)
+    loss_fn = nn.CrossEntropyLoss()
 
-loss = loss_fn(reference(batch), labels)
-loss.backward()
-ref_grads = [p.grad.clone() for p in reference.parameters()]
+    # same starting weights for both paths
+    reference = Tiny().to(device)
+    accumulated = copy.deepcopy(reference)
 
-reference.zero_grad()  # not needed anymore, but a clean habit
-optimizer = torch.optim.SGD(accumulated.parameters(), lr=1.0)
-optimizer.zero_grad()
-for micro_x, micro_y in zip(batch.split(16), labels.split(16)):
-    loss = loss_fn(accumulated(micro_x), micro_y) / 4  # loss / N
+    # path 1: one batch of 64
+    loss = loss_fn(reference(batch), labels)
     loss.backward()
-optimizer.step()
+    ref_grads = [p.grad.clone() for p in reference.parameters()]
 
-acc_grads = [p.grad for p in accumulated.parameters()]
-print([torch.allclose(a, b, atol=1e-5) for a, b in zip(ref_grads, acc_grads)])
+    # path 2: 4 microbatches of 16
+    n_micro = 4
+    for micro_x, micro_y in zip(batch.split(16), labels.split(16)):
+        # each microbatch contributes its share of the batch mean: loss / n_micro
+        loss = loss_fn(accumulated(micro_x), micro_y) / n_micro
+        loss.backward()  # adds to the gradients of the previous microbatches
+    acc_grads = [p.grad for p in accumulated.parameters()]
+
+    print([torch.allclose(a, b, atol=1e-5) for a, b in zip(ref_grads, acc_grads)])
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-The gradients match (up to floating-point noise, hence the tolerance): mathematically, one batch of 64 and four accumulated microbatches of 16 are the same update. In a training loop, the pattern is:
+:::
+
+- Path 1 computes the gradients of one batch of 64 fake samples.
+- Path 2 does the same in 4 microbatches of 16. Each microbatch contributes `loss / n_micro`: the 4 shares add up to the mean loss over the 64 samples. `backward()` adds each contribution to the gradients of the previous microbatches.
+- `torch.allclose(a, b, atol=1e-5)` tells whether 2 gradients are equal up to floating-point noise.
+
+Run it (it needs neither our data nor a GPU):
+
+```{.bash}
+srun --mem=3800 --cpus-per-task=1 python accumulation.py
+```
+
+### Results
+
+This is what I got on the training cluster:
+
+```
+Torch version: 2.14.1
+Device: cpu
+[True, True, True, True]
+```
+
+And on my laptop (which has a GPU):
+
+```
+Torch version: 2.13.0+cu130
+Device: cuda
+[True, True, True, True]
+```
+
+The 4 parameters of the model (2 weight matrices and 2 bias vectors) have the same gradients on both paths: mathematically, one batch of 64 and 4 accumulated microbatches of 16 are the same update. In a training loop, the pattern is:
 
 ```{.python}
 for i, (x, y) in enumerate(train_loader, start=1):
     loss = loss_fn(model(x), y) / ACCUMULATE
     loss.backward()
-    if i % ACCUMULATE == 0:          # one optimizer step per group
+    if i % ACCUMULATE == 0:  # one optimizer step per group of microbatches
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         optimizer.zero_grad()
         scheduler.step()
 ```
 
-- `zero_grad` moves to the end of the group; the scheduler steps once per *effective* batch.
-- **The caveat**: layers with cross-sample state, above all batch normalization, see only one microbatch at a time, so their statistics are computed over 16 rather than 64 images. Our CNN has none; [our fine-tuned ResNet-18](pt2_transfer.qmd) does. Usually acceptable, occasionally the reason results shift — know which kind of layer you are accumulating through.
+- `zero_grad()` moves to the end of the group, and the scheduler steps once per *effective* batch.
+- **The caveat**: layers with cross-sample state, above all batch normalization, see only one microbatch at a time, so their statistics are computed over 16 rather than 64 images. Our CNN has none; [our fine-tuned ResNet-18](pt2_transfer.qmd) does. Usually acceptable, occasionally the reason results shift: know which kind of layer you are accumulating through.
 - Accumulation trades *time* for the *illusion* of a large batch: it does not speed anything up. When the goal is throughput rather than memory, a [real large batch on more hardware](pt2_ddp.qmd) is the proper lever.
 
 ## Mixed precision, recalled
 
-[bf16 autocast](pt2_training.qmd) is the default of this course wherever the GPU has the units for it; it halves activation memory on top of speeding up compute. Two precisions we have not used:
+[bf16 autocast](pt2_model.qmd#one-epoch-of-training) is the default of this course wherever the GPU has the units for it; it halves activation memory on top of speeding up compute. Two precisions we have not used:
 
-- **fp16**, the older half-precision, needs gradient scaling ([`GradScaler`](https://pytorch.org/docs/stable/amp.html)) to avoid underflow. Reach for it only on pre-Ampere GPUs where bf16 is emulated — a vanishing category.
-- **8-bit and 4-bit**: [quantization](https://github.com/pytorch/ao) (the torchao library) shrinks trained models for inference, and 8-bit *optimizer* states ([bitsandbytes](https://github.com/bitsandbytes-fundamentals/bitsandbytes)) cut optimizer memory at training time. Both are drop-in-ish, both trade a little accuracy; measure rather than assume.
+- **fp16**, the older half-precision, needs gradient scaling ([`GradScaler`](https://pytorch.org/docs/stable/amp.html)) to avoid underflow. Reach for it only on pre-Ampere GPUs where bf16 is emulated: a vanishing category.
+- **8-bit and 4-bit**: [quantization](https://github.com/pytorch/ao) (the torchao library) shrinks trained models for inference, and 8-bit *optimizer* states ([bitsandbytes](https://github.com/bitsandbytes-foundation/bitsandbytes)) cut optimizer memory at training time. Both are drop-in-ish, both trade a little accuracy; measure rather than assume.
 
 ## Activation checkpointing
 
@@ -97,27 +138,31 @@ def forward(self, x):
     return self.head(x)
 ```
 
-One call per block; the block's inputs are kept, its internals are not, and the backward pass runs the block again to rebuild them. Expect roughly a third more compute for a large drop in activation memory. It composes with everything else in this course — [FSDP2](pt2_fsdp.qmd) and torch.compile both support it — and it is the standard companion to sharding when even a sharded model's activations overflow.
+- `checkpoint()` runs the block without keeping its intermediate results: only the input of the block is saved.
+- During the backward pass, the block runs a second time to rebuild them. The price is compute: one more forward pass for the checkpointed part.
+- One checkpoint per block, not one for the whole network: with a single checkpoint around everything, the backward pass would rebuild every activation at once and the peak memory would not move.
+
+How much memory this saves depends on how much of it the activations hold: most of it in a deep transformer, a small part in our shallow ResNet-18 on small images (the exercise below measures it). The technique composes with everything else in this course: [FSDP2](pt2_fsdp.qmd) and `torch.compile` both support it, and it is the standard companion to sharding when even a sharded model's activations overflow.
 
 ## Asynchronous checkpointing
 
 Large-model checkpoints take minutes to write, and the naive `torch.save` freezes the training loop while it serializes gigabytes. Two patterns to know:
 
-- Write to the temporary compute node's local disk (`$SLURM_TMPDIR`) and copy back asynchronously, rather than writing straight to the network filesystem.
+- Write to the temporary compute node's local disk ([`$SLURM_TMPDIR`](pt2_setup.qmd#batch-jobs)) and copy back asynchronously, rather than writing straight to the network filesystem.
 - For sharded models, [DCP's asynchronous save](https://pytorch.org/docs/stable/distributed.checkpoint.html) serializes on a background thread.
 
 ## Summary
 
 | Symptom | First lever | Then |
 | :--- | :--- | :--- |
-| GPU idle between steps (low utilization) | [DataLoader workers, prefetch, pinning](pt2_dataloaders.qmd) | cheaper transforms |
-| Steps themselves slow | [`torch.compile`](pt2_speed.qmd) | TF32 / bf16 |
+| GPU idle between steps (low utilization) | [DataLoader workers, prefetch, pinning](pt2_parallel_loading.qmd) | cheaper transforms |
+| Steps themselves slow | [`torch.compile`](pt2_speed.qmd#compilation) | TF32 / bf16 |
 | Batch does not fit in memory | gradient accumulation (this page) | smaller batch + lr adjustment |
 | Model state does not fit on one GPU | [FSDP2](pt2_fsdp.qmd) | 8-bit optimizers |
 | Activations do not fit | activation checkpointing (this page) | smaller microbatch |
-| Epochs too slow overall | [more GPUs, DDP](pt2_ddp.qmd) | profile first: [where does the time go?](pt2_speed.qmd) |
+| Epochs too slow overall | [more GPUs, DDP](pt2_ddp.qmd) | profile first: [where does the time go?](pt2_speed.qmd#profiling) |
 
-Two habits hold the menu together: [profile before optimizing](pt2_speed.qmd), and change one thing at a time — every lever above interacts with the learning rate.
+Two habits hold the menu together: [benchmark and profile before optimizing](pt2_speed.qmd#measurements), and change one thing at a time: every lever above interacts with the learning rate.
 
 ::::{.exo}
 
@@ -127,27 +172,59 @@ Your turn:
 
 :::
 
-Add an `--accumulate N` option to `train.py` (batch 64/N per microbatch), run two epochs on the full data with N=4, and compare the epoch losses with a normal two-epoch run.
+Add gradient accumulation to [train.py]{.codelike}: with `N = 4`, load microbatches of 16 images (`drop_last=True` keeps the groups complete) and update the weights every 4 microbatches. Run 2 epochs and compare the epoch losses and times with those of a normal 2-epoch run.
 
-- Hint: the loss is divided by N inside the loop; `optimizer.step()`, `zero_grad()`, and `scheduler.step()` fire every N microbatches.
-- Hint: our CNN has no batch normalization, so the comparison is clean.
+- First hint: the schedule must stay the one of the usual run. Warmup and cosine are counted in *updates*, and there are 337 updates per epoch whatever `N` is.
+- Second hint: start from the pattern above: the loss is divided by `N`, and `optimizer.step()`, `optimizer.zero_grad()`, and `scheduler.step()` fire every `N` microbatches.
 
-<!-- ```{python} -->
-<!-- # inside the epoch loop, with microbatches of 64 // N images: -->
-<!-- loss = loss_fn(model(x), y) / N -->
-<!-- loss.backward() -->
-<!-- if batch_id % N == N - 1: -->
-<!--     nn.utils.clip_grad_norm_(model.parameters(), 1.0) -->
-<!--     optimizer.step() -->
-<!--     optimizer.zero_grad() -->
-<!--     scheduler.step()  # stepped len(train_loader) times per epoch as before -->
-<!-- ``` -->
+<!-- On the training cluster, the accumulated run gave epoch losses of 1.698 and -->
+<!-- 1.124 against 1.697 and 1.110 for the normal run: the same 337 updates per -->
+<!-- epoch and an equivalent gradient at each of them. It is not faster: 20.7 and -->
+<!-- 16.3 s per epoch against 21.1 and 14.8 s, the loader being the bottleneck -->
+<!-- there. On my laptop, where the GPU is the bottleneck, the accumulated -->
+<!-- epochs took 10.5 and 7.7 s against 7.9 and 4.9 s: 4 times as many, -->
+<!-- 4-times-smaller kernels per update. Accumulation bought memory, not speed. -->
 
-<!-- With the same seed and microbatches of 16 (four per update), -->
-<!-- the epoch losses match the batch-64 run within noise: same -->
-<!-- 338 optimizer steps per epoch, same effective batch of 64. -->
-<!-- The wall-clock cost is higher: the accelerator runs four times -->
-<!-- as many, four-times-smaller kernels per update. Accumulation -->
-<!-- bought memory, not speed. -->
+::::
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+Run phase 2 of [finetune.py]{.codelike} with activation checkpointing on the 4 residual layers of ResNet-18 and compare the peak GPU memory and the duration of the epochs with ours.
+
+- First hint: `checkpoint()` takes a function and its arguments: here a module and its input.
+- Second hint: a small module class helps, with the layer stored as an attribute (so that its parameters stay registered) and a `forward()` that calls `checkpoint()` on it.
+- Third hint: wrap the layers once the phase-1 checkpoint is loaded: the checkpoint holds the keys of the unwrapped model.
+
+<!-- class Checkpointed(nn.Module): -->
+<!--     """A module that runs another one under activation checkpointing.""" -->
+
+<!--     def __init__(self, module): -->
+<!--         super().__init__() -->
+<!--         self.module = module -->
+
+<!--     def forward(self, x): -->
+<!--         return checkpoint(self.module, x, use_reentrant=False) -->
+
+
+<!-- for name in ("layer1", "layer2", "layer3", "layer4"): -->
+<!--     setattr(model, name, Checkpointed(getattr(model, name))) -->
+
+<!-- With `from torch.utils.checkpoint import checkpoint` at the top, and the -->
+<!-- wrapping placed in phase 2, after `model.load_state_dict(...)`. -->
+
+<!-- On the training cluster, the peak GPU memory went from 300 MiB to 296 MiB -->
+<!-- and the epochs lasted about as long (about 15 s against about 14 s): -->
+<!-- almost nothing to gain on this problem. On my laptop: 291 MiB against -->
+<!-- 330 MiB (12% less memory) and epochs of 13.4 s against 11.3 s (18% more -->
+<!-- time). The learned state of ResNet-18 takes about 170 MiB and the -->
+<!-- activations of 64 small images are a small part of the rest. The lever is -->
+<!-- made for deeper models and larger inputs, where the activations hold most -->
+<!-- of the memory. -->
 
 ::::

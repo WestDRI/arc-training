@@ -39,7 +39,7 @@ def main():
     # path 2: 4 microbatches of 16
     n_micro = 4
     for micro_x, micro_y in zip(batch.split(16), labels.split(16)):
-        # the mean over 4 means weighted by equal sizes: loss / n_micro
+        # each microbatch contributes its share of the batch mean: loss / n_micro
         loss = loss_fn(accumulated(micro_x), micro_y) / n_micro
         loss.backward()  # adds to the gradients of the previous microbatches
     acc_grads = [p.grad for p in accumulated.parameters()]

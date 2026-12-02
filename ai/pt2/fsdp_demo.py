@@ -64,10 +64,11 @@ def main():
     # parameters are now DTensors: global view from here, shard on disk
     n_local = sum(p.to_local().numel() for p in model.parameters())
     if is_main:
-        print(f"parameters visible per rank after sharding: "
-              f"{n_full:,} (global shape)")
-        print(f"parameters actually stored per rank: "
-              f"{n_local:,} (~1/{round(n_full / n_local)} of the model)")
+        print(f"parameters visible per rank after sharding: {n_full:,} (global shape)")
+        print(
+            f"parameters actually stored per rank: "
+            f"{n_local:,} (~1/{round(n_full / n_local)} of the model)"
+        )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 
