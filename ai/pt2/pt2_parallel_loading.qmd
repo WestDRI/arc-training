@@ -147,10 +147,10 @@ def main():
 
     train_tf = T.Compose(
         [
-            T.ToImage(),
             T.RandomHorizontalFlip(),
             T.RandomVerticalFlip(),
             T.RandomRotation(90),
+            T.ToImage(),
             T.ToDtype(torch.float32, scale=True),
             T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
         ]
@@ -274,10 +274,10 @@ def main():
 
     train_tf = T.Compose(
         [
-            T.ToImage(),
             T.RandomHorizontalFlip(),
             T.RandomVerticalFlip(),
             T.RandomRotation(90),
+            T.ToImage(),
             T.ToDtype(torch.float32, scale=True),
             T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
         ]
@@ -416,16 +416,16 @@ num_workers=3:  10.3 s/epoch
 On my laptop (8 CPU cores, 16 threads), using the script [bottleneck_nvml.py]{.codelike} with `for num_workers in (0, 2, 4, 8, 16):` I got:
 
 ```
-num_workers=0:  18.9 s/epoch, GPU util  18%
-num_workers=2:   9.5 s/epoch, GPU util  35%
-num_workers=4:   5.0 s/epoch, GPU util  55%
-num_workers=8:   3.2 s/epoch, GPU util  83%
-num_workers=16:  3.5 s/epoch, GPU util  79%
+num_workers=0:  11.1 s/epoch, GPU util  30%
+num_workers=2:   6.6 s/epoch, GPU util  41%
+num_workers=4:   3.5 s/epoch, GPU util  78%
+num_workers=8:   3.1 s/epoch, GPU util  89%
+num_workers=16:  3.3 s/epoch, GPU util  83%
 ```
 
 These numbers show that, on the training cluster, we should keep increasing the number of workers (we just don't have the hardware). On my laptop however, going from 8 to 16 workers didn't bring anything: with this model, 8 workers already feed the GPU as fast as it consumes.
 
-On my laptop, with loading in the main process, the GPU did useful work 18% of the time: the rest was waiting for the data pipeline, which decoded the images and applied the transforms one image at a time in the main process. 8 workers hid loading under compute: epochs got 6 times faster and GPU utilization reached 83%.
+On my laptop, with loading in the main process, the GPU did useful work 30% of the time: the rest was waiting for the data pipeline, which decoded the images and applied the transforms one image at a time in the main process. 8 workers hid loading under compute: epochs got 3.6 times faster and GPU utilization reached 89%.
 
 :::{.note}
 
@@ -469,14 +469,14 @@ num_workers=3:  10.3 s/epoch
 On my machine with [bottleneck_nvml.py]{.codelike}:
 
 ```
-num_workers=0:  19.5 s/epoch, GPU util  17%
-num_workers=2:   9.5 s/epoch, GPU util  35%
-num_workers=4:   4.9 s/epoch, GPU util  55%
-num_workers=8:   3.2 s/epoch, GPU util  90%
-num_workers=16:  3.1 s/epoch, GPU util  90%
+num_workers=0:  11.1 s/epoch, GPU util  30%
+num_workers=2:   6.0 s/epoch, GPU util  45%
+num_workers=4:   3.4 s/epoch, GPU util  82%
+num_workers=8:   2.9 s/epoch, GPU util  95%
+num_workers=16:  3.0 s/epoch, GPU util  93%
 ```
 
-We didn't get any improvement.
+On the training cluster, we didn't get any improvement. On my laptop, keeping the workers alive saved their start-up time: 0.6 s per epoch with 2 workers and 0.2 s with 8.
 
 In most cases, it will make multi-epoch training loops more efficient, so whenever you use `num_workers > 0` on static datasets for multiple epochs, you should consider it. On Linux (my system and the cluster), Python 3.14 launches them with `forkserver`, which is efficient. On Windows and macOS, they are started by the much slower `spawn`, so avoiding multiple launches by keeping your workers alive is likely to make a big difference there.
 
@@ -520,9 +520,9 @@ num_workers=3:   9.6 s/epoch
 And on my laptop, limiting the tests to 2–8 workers—since 0 would break the code and we already know that 16 is useless—(no improvement):
 
 ```
-num_workers=2:   9.4 s/epoch, GPU util  35%
-num_workers=4:   5.1 s/epoch, GPU util  52%
-num_workers=8:   3.3 s/epoch, GPU util  84%
+num_workers=2:   6.7 s/epoch, GPU util  41%
+num_workers=4:   3.4 s/epoch, GPU util  79%
+num_workers=8:   3.1 s/epoch, GPU util  89%
 ```
 
 ## Pinned memory
@@ -560,13 +560,15 @@ num_workers=2:  22.6 s/epoch
 num_workers=3:   9.8 s/epoch
 ```
 
-On my laptop (no improvement):
+On my laptop, a small one with 8 workers:
 
 ```
-num_workers=2:   9.4 s/epoch, GPU util  35%
-num_workers=4:   5.1 s/epoch, GPU util  53%
-num_workers=8:   3.2 s/epoch, GPU util  89%
+num_workers=2:   6.4 s/epoch, GPU util  42%
+num_workers=4:   3.5 s/epoch, GPU util  79%
+num_workers=8:   2.9 s/epoch, GPU util  96%
 ```
+
+There, loading almost keeps up with the GPU, so the 0.2 s of host-to-device copies of an epoch show up: with pinned memory, they overlap with the training step.
 
 Here is the time of one host-to-device copy, measured on my laptop GPU for our batch shape (64, 3, 64, 64) in [float32]{.codelike} (3 MiB) and for a batch 8 times larger (24 MiB):
 
@@ -575,7 +577,7 @@ batch  64:  pageable 541 µs   pinned 495 µs
 batch 512:  pageable 6250 µs  pinned 3933 µs
 ```
 
-While there is no improvement at our batch size, there is a 40% speedup for the larger one. This is a useful technique in many situations (just not our demo problem and our current batch size). The only downside is that pinned memory cannot be swapped, so pin batches, not full datasets.
+While the gain at our batch size is marginal, there is a 40% speedup for the larger one. This is a useful technique in many situations (just barely our demo problem and its batch size). The only downside is that pinned memory cannot be swapped, so pin batches, not full datasets.
 
 ## Summary
 
@@ -702,10 +704,10 @@ def main():
 
     train_tf = T.Compose(
         [
-            T.ToImage(),
             T.RandomHorizontalFlip(),
             T.RandomVerticalFlip(),
             T.RandomRotation(90),
+            T.ToImage(),
             T.ToDtype(torch.float32, scale=True),
             T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
         ]

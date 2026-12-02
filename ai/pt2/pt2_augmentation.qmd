@@ -14,6 +14,7 @@ We already saw that, before images reach a model, they must be transformed into 
 ## Setup
 
 ```{python}
+import time  # to time the two possible orders of the training pipeline
 from pathlib import Path
 
 import torch
@@ -179,30 +180,57 @@ Conversely, photometric jitter on satellite images could be tricky: colour carri
 
 ## The training pipeline
 
-Order matters: the random transforms sit before the dtype conversion because geometry on [uint8]{.codelike} tensors is cheaper than on [float32]{.codelike}, and `Normalize` must come last:
+`ToDtype` and `Normalize` stay at the end: they produce the float tensor the model needs, exactly as the validation pipeline does. The open question is where `T.ToImage()` goes. The tempting answer is first: everything after it is then a tensor, and geometry on [uint8]{.codelike} tensors is cheaper than on [float32]{.codelike}. This is the order we started with. Before keeping it, let's time both orders on 200 decoded training images:
+
+```{python}
+images = [eurosat[i][0] for i in idx["train"][:200]]
+random_part = [T.RandomHorizontalFlip(), T.RandomVerticalFlip(), T.RandomRotation(90)]
+orders = {
+    "ToImage first": T.Compose([T.ToImage(), *random_part]),
+    "ToImage last": T.Compose([*random_part, T.ToImage()]),
+}
+for name, pipeline in orders.items():
+    times = []
+    for _ in range(5):  # the fastest of a few passes is the least disturbed one
+        t0 = time.perf_counter()
+        for image in images:
+            pipeline(image)
+        times.append(time.perf_counter() - t0)
+    print(f"{name}: {min(times) / len(images) * 1e6:4.0f} µs per image")
+```
+
+The two orders apply the same augmentations, yet the second one is about 2.5 times faster. On a PIL image, a v2 transform delegates the geometry to Pillow. On a tensor, it does the geometry itself: a rotation builds an affine grid and resamples the image with `grid_sample`. On 64 × 64 images, the fixed cost of these operations far outweighs the work on the pixels. On my laptop, one rotation takes about 90 µs on a PIL image and about 430 µs on a tensor (about 80 µs and 310 µs on the training cluster).
+
+So the random transforms act on the PIL image, and `ToImage()` converts the result:
 
 ```{python}
 train_tf = T.Compose(
     [
-        T.ToImage(),
         T.RandomHorizontalFlip(),  # p=0.5 by default
         T.RandomVerticalFlip(),  # p=0.5 by default
         T.RandomRotation(90),  # random angle in [-90, 90]
+        T.ToImage(),  # PIL image -> uint8 CHW tensor
         T.ToDtype(torch.float32, scale=True),
         T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
     ]
 )
 ```
 
+:::{.note}
+
+The order of a pipeline looks like a detail that intuition can settle. It is not: nothing in the documentation says which order is faster, and the answer can depend on the image size and on the hardware. We only found it by timing both orders on a few hundred images, which takes a fraction of a second. Without that test, an epoch of our training loop took about 19 s instead of 11 s on my laptop when the data was loaded in the main process (6.5 s instead of 4.5 s with 3 workers). Before a long run, benchmark the pieces at small scale, on the hardware the run will use.
+
+:::
+
 Here is one image (a highway) next to seven versions of it produced by the random part of the pipeline:
 
 ```{python}
 aug_display = T.Compose(
-    [  # for screens: without Normalize
-        T.ToImage(),
+    [  # for screens: without ToDtype and Normalize
         T.RandomHorizontalFlip(),
         T.RandomVerticalFlip(),
         T.RandomRotation(90),
+        T.ToImage(),
     ]
 )
 
@@ -237,7 +265,7 @@ print(torch.equal(a, b))
 
 Remember that the transforms run inside `__getitem__()`, once per sample. This means that augmentation is parallelized across the DataLoader worker processes.
 
-On my laptop, one pass over the training set with 16 workers took about 1 s without augmentation and 2.5 s with flips, rotation, and normalization. Cheap transforms keep the workers ahead of the accelerator; expensive ones [starve it again](pt2_parallel_loading.qmd#data-loading-bottleneck). This means that, with augmentation, you might need to increase the number of workers to keep the GPU busy.
+On my laptop, one pass over the training set with 16 workers took about 1.6 s without augmentation and 2.0 s with flips, rotation, and normalization. Cheap transforms keep the workers ahead of the accelerator; expensive ones [starve it again](pt2_parallel_loading.qmd#data-loading-bottleneck). This means that, with augmentation, you might need to increase the number of workers to keep the GPU busy.
 
 Augmentation is a form of regularization: it trades an easy fit on the training set for generalization. Expect the training loss to fall more slowly with augmentation: the task got harder, not the model worse. Judge on validation metrics.
 
@@ -251,19 +279,19 @@ Your turn:
 
 :::
 
-Add `T.RandomResizedCrop(64, scale=(0.4, 1.0))` to the training pipeline (right after `T.ToImage()`), then display 8 variants of one image. Finally, think: which EuroSAT classes could lose their identity if crops get very tight?
+Add `T.RandomResizedCrop(64, scale=(0.4, 1.0))` to the training pipeline (as the first of the random transforms), then display 8 variants of one image. Finally, think: which EuroSAT classes could lose their identity if crops get very tight?
 
-- First hint: start from `aug_display` and insert the crop right after `T.ToImage()`. \
+- First hint: start from `aug_display` and insert the crop before the flips. \
 - Second hint: `scale` bounds the fraction of the image area kept by the crop. \
 - Third hint: two classes are long and thin.
 
 <!-- ```{python} -->
 <!-- aug_crop = T.Compose([ -->
-<!--     T.ToImage(), -->
 <!--     T.RandomResizedCrop(64, scale=(0.4, 1.0)), -->
 <!--     T.RandomHorizontalFlip(), -->
 <!--     T.RandomVerticalFlip(), -->
 <!--     T.RandomRotation(90), -->
+<!--     T.ToImage(), -->
 <!-- ]) -->
 <!-- img, label = eurosat[10000] -->
 <!-- fig, axes = plt.subplots(2, 4, figsize=(10.5, 5.5)) -->
