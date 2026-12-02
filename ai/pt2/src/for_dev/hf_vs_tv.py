@@ -17,12 +17,13 @@ Sections:
   loaders   DataLoader alone: seconds per epoch for each worker count
   train     training loop of the course: seconds per epoch and GPU utilization
 
-Run it as a script, not in a notebook: the loader workers re-import it. On the
-training cluster (--steps alone takes a couple of minutes and shows what opening a
-JPEG file costs there):
+Run it as a script, not in a notebook: the loader workers re-import it. To share
+the Hugging Face caches, set HF_HUB_CACHE and HF_DATASETS_CACHE in the environment.
+On the training cluster (--steps alone takes a couple of minutes and shows what
+opening a JPEG file costs there):
 
-  python hf_vs_tv.py --root /project/def-sponsor00/data --workers 0,2,3 \
-      --hub-cache /project/def-sponsor00/hub --datasets-cache /project/def-sponsor00/datasets
+  HF_HUB_CACHE=/project/def-sponsor00/hub HF_DATASETS_CACHE=/project/def-sponsor00/datasets \
+      python hf_vs_tv.py --root /project/def-sponsor00/data --workers 0,2,3
 """
 
 import argparse
@@ -33,6 +34,8 @@ import threading  # to sample the GPU utilization in a background thread
 import time  # to time passes and epochs
 from pathlib import Path
 
+import datasets as hf
+import pyarrow
 import torch
 import torchvision
 from PIL import Image
@@ -142,9 +145,6 @@ def sample_gpu_util(gpu, samples, stop, interval=0.1):
 
 def build(root):
     """The training set from each source, and what the step timings need."""
-    import datasets as hf  # once HF_HUB_CACHE and HF_DATASETS_CACHE are set
-    import pyarrow
-
     train = torch.load(root / "split.pt", weights_only=True)["train"]  # a list
     eurosat = EuroSAT(root=root)
     labels = [target for _, target in eurosat.samples]
@@ -366,8 +366,9 @@ def run_train(sources, workers, repeats, device, gpu):
         if gpu is not None:
             sampler.start()
         elapsed = time_pass(loader_of(source, num_workers), step)
-        stop.set()
-        sampler.join()
+        if gpu is not None:
+            stop.set()
+            sampler.join()
         return elapsed, statistics.mean(samples) if samples else float("nan")
 
     show(
@@ -398,17 +399,9 @@ def main():
     parser.add_argument(
         "--train", action="store_true", help="time the training loop only"
     )
-    parser.add_argument("--hub-cache", help="sets HF_HUB_CACHE")
-    parser.add_argument("--datasets-cache", help="sets HF_DATASETS_CACHE")
     args = parser.parse_args()
     if not (args.steps or args.loaders or args.train):
         args.steps = args.loaders = args.train = True
-    for var, value in (
-        ("HF_HUB_CACHE", args.hub_cache),
-        ("HF_DATASETS_CACHE", args.datasets_cache),
-    ):
-        if value:  # before datasets is imported
-            os.environ[var] = value
     workers = [int(w) for w in args.workers.split(",")]
 
     device = (
