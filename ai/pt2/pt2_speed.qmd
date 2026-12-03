@@ -216,7 +216,7 @@ nano profiling.py
 ## profiling.py
 
 ```{.python}
-import os  # to silence the profiler's own logging
+import os
 
 import torch
 from torch import nn
@@ -535,7 +535,8 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 3,
-        "prefetch_factor": 3,
+        "persistent_workers": True,
+        "pin_memory": True,
     }
     train_loader = DataLoader(
         train,
@@ -614,11 +615,14 @@ Torch version: 2.14.1
 Device: cuda
 Train batches: 338
 Parameters: 94538
-Eager:    10.0  9.9 10.4 s  (median 10.0 s/epoch)
-W1201 [...]/torch/_inductor/utils.py:1806] [0/0] Not enough SMs to use max_autotune_gemm mode
-[...]/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. [...]
-First epoch (with compilation): 25.7 s
-Compiled: 10.1 10.1 10.1 s  (median 10.1 s/epoch)
+Eager:     9.9 10.2 10.2 s  (median 10.2 s/epoch)
+W1203 [...] Not enough SMs to use max_autotune_gemm mode
+UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED
+for backward compatibility in Triton 3.9. The default will change to DISABLED in
+Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt
+the new default early and silence this warning.
+First epoch (with compilation): 69.7 s
+Compiled: 10.3 10.2 10.0 s  (median 10.2 s/epoch)
 ```
 
 Adapting the data path and the loader arguments to my hardware as usual, this is what I got on my machine:
@@ -628,16 +632,19 @@ Torch version: 2.13.0+cu130
 Device: cuda
 Train batches: 338
 Parameters: 94538
-Eager:     3.1  3.1  3.1 s  (median 3.1 s/epoch)
-First epoch (with compilation):  5.2 s
-Compiled:  2.7  2.7  2.7 s  (median 2.7 s/epoch)
+Eager:     2.8  2.8  2.8 s  (median 2.8 s/epoch)
+W1203 [...] Not enough SMs to use max_autotune_gemm mode
+First epoch (with compilation): 14.2 s
+Compiled:  2.3  2.3  2.3 s  (median 2.3 s/epoch)
 ```
 
 Three things to read in these numbers:
 
-- The first compiled pass pays a one-time compilation cost: its epoch lasted 25.7 s on the training cluster, against 10 s for an eager epoch (and 36 s for the very first compilation of our model on this cluster). The compiled kernels are cached on disk (under [Triton]{.codelike}'s cache directory), so later processes that compile the same graph start faster.
-- On the training cluster, compilation shortens the step by 19% (9.2 ms down to 7.5 ms) but leaves the epoch where it was: 10.0 s in eager mode, 10.1 s compiled. The loader brings a batch every 30 ms or so ([10 s for 338 batches](pt2_parallel_loading.qmd)), three times longer than the step: the GPU was already waiting for data most of the time, so a shorter step only lengthens the wait. A benchmark of the step alone would have announced a gain that the real training loop never sees.
-- On my laptop, neither measurement moved: 7.7 against 7.8 ms per step, and 3.5 against 4.0 s per epoch, a difference of the order of the run-to-run variation (the same compiled epochs took 3.1 s in an earlier run). With our CNN, the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn) and we see no gain. Models with more Python-level overhead (e.g. transformers) do see large speedups from compilation.
+- The first compiled pass pays a one-time compilation cost: its epoch lasted 69.7 s on the training cluster, against 10.2 s for an eager epoch (and 36 s for the very first compilation of our model on this cluster). The compiled kernels are cached on disk (under [Triton]{.codelike}'s cache directory), so later processes that compile the same graph start faster.
+- On the training cluster, compilation leaves the epoch where it was. The loader brings a batch every 30 ms or so ([10 s for 338 batches](pt2_parallel_loading.qmd)), three times longer than the step: the GPU was already waiting for data most of the time, so a shorter step only lengthens the wait. A benchmark of the step alone would have announced a gain that the real training loop never sees.
+- On my laptop, there is a slight improvement per epoch.
+
+With our CNN, the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn) and compilation brings little to no gain depending on the hardware. Models with more Python-level overhead (e.g. transformers) do see large speedups from compilation.
 
 ### TensorFloat-32 (TF32)
 
@@ -681,14 +688,14 @@ torch.set_float32_matmul_precision("high")  # one line, usually near the top of 
 
 #### What it changes for us
 
-I timed training steps with the benchmark of this page, on the GPU of the training cluster (an H100), before and after that line:
+I timed training steps with the benchmark of this page, on the GPU of the training cluster (a MIG of an H100), before and after that line:
 
-| Model                  | Batch | `"highest"` | `"high"`  | Speedup |
-|:-----------------------|------:|------------:|----------:|--------:|
-| our CNN                |    64 |    9.15 ms  |   9.19 ms | none    |
-| 3 large linear layers  |    64 |    18.19 ms |   14.90 ms | 1.2×   |
-| 3 large linear layers  |    512 |    43.96 ms |   18.84 ms | 2.3×   |
-| 3 large linear layers  |   2048 |   136.84 ms |   34.84 ms | 3.9×   |
+| Model                 | Batch | `"highest"` | `"high"` | Speedup |
+|:----------------------|------:|------------:|---------:|--------:|
+| our CNN               |    64 |     9.15 ms |  9.19 ms |    none |
+| 3 large linear layers |    64 |    18.19 ms | 14.90 ms |    1.2× |
+| 3 large linear layers |   512 |    43.96 ms | 18.84 ms |    2.3× |
+| 3 large linear layers |  2048 |   136.84 ms | 34.84 ms |    3.9× |
 
 Our CNN gains nothing: its only matrix product is the tiny final layer, and its convolutions already ran in TF32 (the [profiler](#profiling) showed it). Switching TF32 off for cuDNN (`torch.backends.cudnn.allow_tf32 = False`) makes our step 10% slower: 10.0 ms. The switch for matmuls matters for models made of large linear layers, transformers in particular.
 

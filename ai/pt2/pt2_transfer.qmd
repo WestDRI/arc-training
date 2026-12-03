@@ -167,7 +167,8 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 3,
-        "prefetch_factor": 3,
+        "persistent_workers": True,
+        "pin_memory": True,
     }
     train_loader = DataLoader(
         train,
@@ -356,20 +357,20 @@ Parameters: 11,181,642
 Use of mixed precision: True
 
 Phase 1: 5,130 trainable parameters
-epoch  1  train 1.168  val 0.702  acc 77.5%  18.7 s *
-epoch  2  train 0.498  val 0.550  acc 81.8%  13.2 s *
-epoch  3  train 0.432  val 0.499  acc 82.3%  13.2 s *
-epoch  4  train 0.411  val 0.476  acc 83.2%  12.8 s *
-epoch  5  train 0.395  val 0.475  acc 83.5%  13.5 s *
-epoch  6  train 0.387  val 0.473  acc 83.4%  13.6 s
+epoch  1  train 1.168  val 0.702  acc 77.5%  18.5 s *
+epoch  2  train 0.494  val 0.555  acc 81.1%  13.6 s *
+epoch  3  train 0.439  val 0.496  acc 83.1%  12.3 s *
+epoch  4  train 0.416  val 0.467  acc 84.1%  12.5 s *
+epoch  5  train 0.394  val 0.462  acc 84.1%  13.0 s
+epoch  6  train 0.393  val 0.463  acc 84.2%  13.1 s *
 Peak GPU memory: 146 MiB
 
 Phase 2: 11,181,642 trainable parameters
-epoch  1  train 0.685  val 0.348  acc 89.5%  14.3 s *
-epoch  2  train 0.291  val 0.209  acc 93.5%  14.1 s *
-epoch  3  train 0.182  val 0.148  acc 95.5%  15.0 s *
-epoch  4  train 0.135  val 0.116  acc 95.7%  14.9 s *
-epoch  5  train 0.106  val 0.104  acc 96.2%  13.5 s *
+epoch  1  train 0.681  val 0.352  acc 88.2%  14.2 s *
+epoch  2  train 0.286  val 0.182  acc 93.6%  14.4 s *
+epoch  3  train 0.184  val 0.127  acc 95.9%  13.0 s *
+epoch  4  train 0.128  val 0.100  acc 96.6%  12.4 s *
+epoch  5  train 0.110  val 0.096  acc 96.6%  12.6 s
 Peak GPU memory: 300 MiB
 ```
 
@@ -384,25 +385,25 @@ Parameters: 11,181,642
 Use of mixed precision: False
 
 Phase 1: 5,130 trainable parameters
-epoch  1  train 1.169  val 0.694  acc 78.0%   6.9 s *
-epoch  2  train 0.498  val 0.558  acc 81.4%   4.2 s *
-epoch  3  train 0.436  val 0.497  acc 83.1%   4.3 s *
-epoch  4  train 0.413  val 0.485  acc 83.7%   4.2 s *
-epoch  5  train 0.396  val 0.468  acc 84.0%   4.3 s *
-epoch  6  train 0.387  val 0.465  acc 84.1%   4.3 s *
+epoch  1  train 1.169  val 0.694  acc 78.0%   6.5 s *
+epoch  2  train 0.496  val 0.560  acc 80.6%   3.5 s *
+epoch  3  train 0.429  val 0.520  acc 82.1%   3.5 s *
+epoch  4  train 0.413  val 0.496  acc 83.0%   3.5 s *
+epoch  5  train 0.396  val 0.471  acc 83.9%   3.5 s *
+epoch  6  train 0.384  val 0.470  acc 84.1%   3.5 s *
 Peak GPU memory: 111 MiB
 
 Phase 2: 11,181,642 trainable parameters
-epoch  1  train 0.688  val 0.295  acc 90.3%  11.2 s *
-epoch  2  train 0.281  val 0.202  acc 93.4%  11.2 s *
-epoch  3  train 0.183  val 0.121  acc 95.8%  11.2 s *
-epoch  4  train 0.137  val 0.114  acc 95.8%  11.2 s *
-epoch  5  train 0.107  val 0.100  acc 96.5%  11.2 s *
+epoch  1  train 0.686  val 0.362  acc 88.3%  10.4 s *
+epoch  2  train 0.279  val 0.161  acc 94.3%  10.4 s *
+epoch  3  train 0.192  val 0.120  acc 95.8%  10.4 s *
+epoch  4  train 0.133  val 0.101  acc 96.6%  10.4 s *
+epoch  5  train 0.114  val 0.097  acc 96.6%  10.4 s *
 Peak GPU memory: 330 MiB
 ```
 
-- Phase 1 reaches 83.5% on the training cluster and 84.0% on my laptop: past the from-scratch baseline, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase's job.
-- Phase 2 brings the validation accuracy to 96.2% on the training cluster and 96.3% on my laptop. The gains come in small steps: this is refinement, not a jump. On my laptop, each epoch now takes more than twice as long as in phase 1 since backward runs through the whole network. On the training cluster, the epochs last about as long in both phases (13 to 15 s): the data pipeline still sets the pace.
+- Phase 1 reaches 84.2% on the training cluster and 84.1% on my laptop: past the from-scratch baseline, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase's job.
+- Phase 2 brings the validation accuracy to 96.6% on the training cluster and on my laptop. The gains come in small steps: this is refinement, not a jump. On my laptop, each epoch now takes three times as long as in phase 1 since backward runs through the whole network. On the training cluster, the epochs last about as long in both phases (12.5 to 14.4 s): the data pipeline still sets the pace.
 - The peak GPU memory goes from 146 MiB in phase 1 (no gradients and no activations kept for the frozen backbone) to 300 MiB in phase 2, on the training cluster. For 11.2 million parameters, this is a long way from the 12 GiB of the GPU: the batch size is not what limits us here.
 
 ## The payoff
