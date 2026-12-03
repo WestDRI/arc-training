@@ -55,6 +55,10 @@ print(type(img).__name__, img.size, "->", label, eurosat.classes[label])
 
 A model needs every input as a [float32]{.codelike} tensor of the same shape, with values in a comparable range. For evaluation, this conversion must be deterministic.
 
+In addition to `T.ToImage` and `T.ToDtype` that we saw in the previous section, we will use [`T.Normalize`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html) which standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the [ImageNet dataset](https://en.wikipedia.org/wiki/ImageNet) because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable.
+
+Let's explore what happens to our images as they move through the pipeline.
+
 [`T.ToImage()`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToImage.html) turns the PIL image into a [uint8]{.codelike} tensor of shape `(3, 64, 64)` (channels first, which is the layout that PyTorch expects). The values are raw pixel intensities from `0` to `255`:
 
 ```{python}
@@ -79,8 +83,6 @@ Older versions of PyTorch used `transforms.ToTensor()`: the modern v2 equivalent
 
 :::
 
-[`T.Normalize`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html) standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the [ImageNet dataset](https://en.wikipedia.org/wiki/ImageNet) because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable:
-
 ```{python}
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
@@ -91,7 +93,7 @@ print(
 )
 ```
 
-Let's combine the three steps with `T.Compose`:
+Let's combine the three steps with `T.Compose` (`T.Normalize()` goes at the end because it needs tensors as inputs):
 
 ```{python}
 val_tf = T.Compose(
@@ -115,7 +117,11 @@ EuroSAT is darker and greener than the average ImageNet photo. When training a m
 
 :::
 
+:::{.note}
+
 Two things that you will usually need for your own data are missing from this pipeline. EuroSAT images are all 64 × 64 pixels, so there is no [`T.Resize`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Resize.html), and the crop is deterministic at evaluation time, so there is no random crop. For mixed-size images, the standard evaluation recipe is `T.Resize(256)` followed by [`T.CenterCrop(224)`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.CenterCrop.html).
+
+:::
 
 ## Data augmentation
 
@@ -161,14 +167,18 @@ For a quick, strong default on natural images, torchvision also ships one-liner 
 
 The size of your dataset dictates how aggressively you should augment.
 
-| Dataset size | Strategy | Recommended count |
-| :--- | :--- | :--- |
-| **Tiny (<1k images)** | **Heavy augmentation.** You should be worried about overfitting, so you need to create more artificial data | **4-6 techniques** |
-| **Medium (1k - 100k)** | **Standard augmentation.** Balance variety with training speed | **3-4 techniques** |
-| **Large (>100k images)** | **Light augmentation.** | **1-2 techniques** |
-| **Massive (>1M images)** | **No augmentation**. The data itself provides enough diversity. Augmentation will only slow down training. | **0 techniques** |
+| Dataset size             | Strategy                                                                                                    | Recommended count  |
+|:-------------------------|:------------------------------------------------------------------------------------------------------------|:-------------------|
+| **Tiny (<1k images)**    | **Heavy augmentation.** You should be worried about overfitting, so you need to create more artificial data | **4-6 techniques** |
+| **Medium (1k - 100k)**   | **Standard augmentation.** Balance variety with training speed                                              | **3-4 techniques** |
+| **Large (>100k images)** | **Light augmentation.**                                                                                     | **1-2 techniques** |
+| **Massive (>1M images)** | **No augmentation**. The data itself provides enough diversity. Augmentation will only slow down training.  | **0 techniques**   |
 
-<br>Our dataset contains 27K images (including the validation set). This puts us in the medium category, and a standard approach with **3 or 4 techniques** should be reasonable.
+:::{.info}
+
+Our dataset contains 27K images (including the validation set). This puts us in the medium category, and a standard approach with **3 techniques** should be reasonable.
+
+:::
 
 #### Which ones to use?
 
@@ -178,9 +188,25 @@ For instance, geometric flips and rotations would not work for handwritten digit
 
 Conversely, photometric jitter on satellite images could be tricky: colour carries a physical signal there (e.g. vegetation vs water), but it is safe for handwritten digits.
 
+:::{.info}
+
+We will chose flips (horizontal and vertical) and rotations as augmentation techniques for this dataset.
+
+:::
+
 ## The training pipeline
 
-`ToDtype` and `Normalize` stay at the end: they produce the float tensor the model needs, exactly as the validation pipeline does. The open question is where `T.ToImage()` goes. The tempting answer is first: everything after it is then a tensor, and geometry on [uint8]{.codelike} tensors is cheaper than on [float32]{.codelike}. This is the order we started with. Before keeping it, let's time both orders on 200 decoded training images:
+In addition to the 3 transforms we used for the validation pipeline, we will use `T.RandomHorizontalFlip()`, `T.RandomVerticalFlip()`, and `T.RandomRotation()` as our augmentation techniques.
+
+Now comes the question of the order...
+
+`T.Normalize()` stays at the end because it needs tensors as inputs and it outputs pixel values out of the standard range that other image transformations expect.
+
+`T.ToDtype` remains second last: applying our random transformations on [float32]{.codelike} would be computationally expensive.
+
+The order of the 3 random transforms shouldn't matter.
+
+The open question is where `T.ToImage()` goes. The tempting answer is first: everything after it is then a tensor. Let's do some benchmarking on both orders on 200 decoded training images:
 
 ```{python}
 images = [eurosat[i][0] for i in idx["train"][:200]]
@@ -201,7 +227,7 @@ for name, pipeline in orders.items():
 
 The two orders apply the same augmentations, yet the second one is about 2.5 times faster. On a PIL image, a v2 transform delegates the geometry to Pillow. On a tensor, it does the geometry itself: a rotation builds an affine grid and resamples the image with `grid_sample`. On 64 × 64 images, the fixed cost of these operations far outweighs the work on the pixels. On my laptop, one rotation takes about 90 µs on a PIL image and about 430 µs on a tensor (about 80 µs and 310 µs on the training cluster).
 
-So the random transforms act on the PIL image, and `ToImage()` converts the result:
+So the random transforms act on the PIL image, and `T.ToImage()` converts the result:
 
 ```{python}
 train_tf = T.Compose(
@@ -216,13 +242,13 @@ train_tf = T.Compose(
 )
 ```
 
-:::{.note}
+:::{.info}
 
-The order of a pipeline looks like a detail that intuition can settle. It is not: nothing in the documentation says which order is faster, and the answer can depend on the image size and on the hardware. We only found it by timing both orders on a few hundred images, which takes a fraction of a second. Without that test, an epoch of our training loop took about 19 s instead of 11 s on my laptop when the data was loaded in the main process (6.5 s instead of 4.5 s with 3 workers). All the benchmarks done [later to optimize the data loading](pt2_load_optim.qmd) show different results with a different pipeline order as well. It is thus important to figure out what works best early on.
+To sum up the order of transforms in `T.Compose()`:
 
-**Before a long run, benchmark the pieces at small scale, on the hardware the run will use.**
-
-Of note, you might want to reboot your machine before running benchmark tests as I have noticed CPU drift in my system after for instance a Zoom meeting. It is also important not to run anything else while you benchmark.
+- PIL image augmentation first, then
+- type and scale conversions, and finally
+- standardization last.
 
 :::
 
