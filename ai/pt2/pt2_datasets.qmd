@@ -299,36 +299,36 @@ This is useful to inspect datasets without downloading them, to save storage spa
 
 ## Torchvision vs HF datasets
 
-Both are equally convenient, but they do not store the images the same way, and this has consequences for disk usage and, on some filesystems, for speed.
+Both datasets are equally convenient, but they do not store the images the same way, and this has consequences for disk usage and, on some filesystems, for speed.
 
 For our dataset, the Torchvision files take up ~90 MiB of storage, while the Hugging Face files take up ~350 MiB, and each new version of the `map()` function adds a 100 MiB cache file.
 
-**Torchvision** keeps a dataset in its distribution format. For EuroSAT, it downloads a zip file and extracts it into 27,000 JPEG files (mean size of 3.3 KB), one per image.
+**Torchvision** keeps a dataset in its distribution format. For EuroSAT, it downloads a zip file and extracts it into 27,000 JPG files (mean size of 3.3 KB).
 
-**Hugging Face** converts and caches datasets into **Apache Arrow** files: one memory-mapped file per split. This copy is larger because it stores the images as lossless PNG from the original GeoTIFFs (mean size of 6.5 KB). The memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory. In some cases, this can be crucial: instead of loading a 50 GB dataset into your physical RAM for instance (which would crash your computer), your script reads it straight from disk as if it were in memory.
+**Hugging Face** converts and caches datasets into [Apache Arrow](https://arrow.apache.org/) files: one memory-mapped file per split. This copy is larger because it stores the images as lossless PNG from the original GeoTIFFs (mean size of 6.5 KB, so twice the size of the JPG ones). The memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory. For very large datasets, this can be crucial: instead of loading 50 GB of data into your physical RAM for instance (which would crash your computer), your script reads it straight from disk as if it were in memory.
 
-In both layouts, the images stay compressed: each one is decoded on the CPU every time it is read. What the Arrow layout removes is the file access, since the data is read from a single file instead of one file being opened per image. How much this is worth depends on the storage:
+In both layouts, the images stay compressed: each one is decoded on the CPU every time it is read. What the Arrow layout removes is the file access since the data is read from a single file instead of one file being opened per image. How much this is worth depends on the storage type:
 
 |                                   | Laptop (local disk) | Training cluster (shared filesystem) |
 |:----------------------------------|:--------------------|:-------------------------------------|
-| Open one JPEG file                | 5 µs                | 280 µs                               |
+| Open one JPG file                 | 5 µs                | 280 µs                               |
 | Read one item from the Arrow file | 65 µs               | 65 µs                                |
-| Decode one JPEG image             | 130 µs              | 140 µs                               |
+| Decode one JPG image              | 130 µs              | 140 µs                               |
 | Decode one PNG image              | 225 µs              | 220 µs                               |
 
-On a local disk, opening files costs almost nothing and the JPEG copy is the faster one: with the training transforms of [the preprocessing section](pt2_augmentation.qmd), loading one image takes about 1.0 ms through Torchvision against 1.2 ms through the Arrow cache. On the shared filesystem of our training cluster, opening files is the expensive part and the order reverses: 1.3 ms against 1.0 ms. This makes the HF dataset the faster one there: about 24% less CPU per image.
+On a local disk, opening files costs almost nothing and the JPG copy is the faster one: with the training transforms of [the preprocessing section](pt2_augmentation.qmd), loading one image takes about 1.0 ms through Torchvision against 1.2 ms through the Arrow cache. On the shared filesystem of our training cluster, opening files is the expensive part and the order reverses: 1.3 ms for Torchvision against 1.0 ms for HF (via proper benchmarking, I measured it at 24% less CPU per image).
 
 Now, does the lossless PNG format of Hugging Face improve training?
 
-I tested it and, with this dataset, it doesn't: the Hugging Face copy is not a higher-definition dataset. The images in it are the same JPEG-compressed ones (the 8 × 8 blocks of JPEG compression are visible in both copies), only 8 to 10 levels darker in each channel. There is no extra information for a model to learn from. With the small CNN of this course, the validation accuracy was the same within the seed-to-seed variation: 80.9% against 80.4% on average over 5 seeds, with a variation of about 1 point.
+I tested that too and, with this dataset, it doesn't: the Hugging Face copy is actually not a higher-definition one: the images are the same JPG-compressed ones (the 8 × 8 blocks of JPG compression are visible in it). The difference is that images are 8 to 10 levels darker in each channel. This means that there is no extra information for a model to learn from. With the small CNN of this course, the validation accuracy was the same within the seed-to-seed variation: 80.9% against 80.4% on average over 5 seeds, with a variation of about 1 point.
 
 :::{.note}
 
-The tone difference does matter when a model meets the other copy. Evaluated on it, ours lost 4 to 9 points, so a model must be evaluated on the copy it was trained on.
+Note that the tone difference does matter when a model meets the other copy: a model trained on one set and evaluated on the other shows a loss of 4 to 9 points. Make sure to evaluate a model on the dataset version it was trained on for accurate measurements.
 
 :::
 
-We keep the Torchvision copy for the rest of the course: its JPEG images are quicker to decode, and the split and the results of the next sections are based on it.
+For this course, we will stick to the Torchvision dataset, but as a home exercise, you could use the HF one.
 
 ## Custom Dataset
 
