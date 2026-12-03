@@ -794,117 +794,118 @@ flowchart TB
 <span id="cb7-86"><a href="#cb7-86" aria-hidden="true" tabindex="-1"></a>        <span class="st">"batch_size"</span>: <span class="dv">64</span>,</span>
 <span id="cb7-87"><a href="#cb7-87" aria-hidden="true" tabindex="-1"></a>        <span class="st">"num_workers"</span>: <span class="dv">3</span>,</span>
 <span id="cb7-88"><a href="#cb7-88" aria-hidden="true" tabindex="-1"></a>        <span class="st">"persistent_workers"</span>: <span class="va">True</span>,</span>
-<span id="cb7-89"><a href="#cb7-89" aria-hidden="true" tabindex="-1"></a>        <span class="st">"pin_memory"</span>: <span class="va">True</span>,</span>
-<span id="cb7-90"><a href="#cb7-90" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb7-91"><a href="#cb7-91" aria-hidden="true" tabindex="-1"></a>    train_loader <span class="op">=</span> DataLoader(train, sampler<span class="op">=</span>sampler, <span class="op">**</span>loader_kwargs)</span>
-<span id="cb7-92"><a href="#cb7-92" aria-hidden="true" tabindex="-1"></a>    <span class="co"># each rank evaluates its share of the validation set: no overlap, no image left out</span></span>
-<span id="cb7-93"><a href="#cb7-93" aria-hidden="true" tabindex="-1"></a>    val <span class="op">=</span> Subset(val, <span class="bu">range</span>(rank, <span class="bu">len</span>(val), world_size))</span>
-<span id="cb7-94"><a href="#cb7-94" aria-hidden="true" tabindex="-1"></a>    val_loader <span class="op">=</span> DataLoader(val, <span class="op">**</span>loader_kwargs)</span>
-<span id="cb7-95"><a href="#cb7-95" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> is_main:</span>
-<span id="cb7-96"><a href="#cb7-96" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Train batches per rank: </span><span class="sc">{</span><span class="bu">len</span>(train_loader)<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-97"><a href="#cb7-97" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Validation images per rank: </span><span class="sc">{</span><span class="bu">len</span>(val)<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-98"><a href="#cb7-98" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-99"><a href="#cb7-99" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 3. the model wrapped in DDP -------------------------------------------</span></span>
-<span id="cb7-100"><a href="#cb7-100" aria-hidden="true" tabindex="-1"></a>    model <span class="op">=</span> Net().to(device)</span>
-<span id="cb7-101"><a href="#cb7-101" aria-hidden="true" tabindex="-1"></a>    ddp_model <span class="op">=</span> DDP(model, device_ids<span class="op">=</span>[local_rank] <span class="cf">if</span> use_accelerator <span class="cf">else</span> <span class="va">None</span>)</span>
-<span id="cb7-102"><a href="#cb7-102" aria-hidden="true" tabindex="-1"></a>    loss_fn <span class="op">=</span> nn.CrossEntropyLoss()</span>
-<span id="cb7-103"><a href="#cb7-103" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(model.parameters(), lr<span class="op">=</span><span class="fl">1e-3</span>, weight_decay<span class="op">=</span><span class="fl">0.01</span>)</span>
-<span id="cb7-104"><a href="#cb7-104" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-105"><a href="#cb7-105" aria-hidden="true" tabindex="-1"></a>    warmup <span class="op">=</span> <span class="bu">len</span>(train_loader)  <span class="co"># warmup: 1 epoch</span></span>
-<span id="cb7-106"><a href="#cb7-106" aria-hidden="true" tabindex="-1"></a>    total_steps <span class="op">=</span> max_epochs <span class="op">*</span> <span class="bu">len</span>(train_loader)</span>
-<span id="cb7-107"><a href="#cb7-107" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-108"><a href="#cb7-108" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> lr_lambda(step):</span>
-<span id="cb7-109"><a href="#cb7-109" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> step <span class="op">&lt;</span> warmup:</span>
-<span id="cb7-110"><a href="#cb7-110" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span> (step <span class="op">+</span> <span class="dv">1</span>) <span class="op">/</span> warmup  <span class="co"># linear ramp from ~0 to 1</span></span>
-<span id="cb7-111"><a href="#cb7-111" aria-hidden="true" tabindex="-1"></a>        progress <span class="op">=</span> (step <span class="op">-</span> warmup) <span class="op">/</span> (total_steps <span class="op">-</span> warmup)</span>
-<span id="cb7-112"><a href="#cb7-112" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="fl">0.5</span> <span class="op">*</span> (<span class="fl">1.0</span> <span class="op">+</span> math.cos(math.pi <span class="op">*</span> progress))  <span class="co"># cosine down to ~0</span></span>
-<span id="cb7-113"><a href="#cb7-113" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-114"><a href="#cb7-114" aria-hidden="true" tabindex="-1"></a>    scheduler <span class="op">=</span> torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)</span>
-<span id="cb7-115"><a href="#cb7-115" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-116"><a href="#cb7-116" aria-hidden="true" tabindex="-1"></a>    <span class="co"># bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it</span></span>
-<span id="cb7-117"><a href="#cb7-117" aria-hidden="true" tabindex="-1"></a>    <span class="co"># runs in emulation and can be slower than plain fp32, hence the gate</span></span>
-<span id="cb7-118"><a href="#cb7-118" aria-hidden="true" tabindex="-1"></a>    use_bf16 <span class="op">=</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span> <span class="kw">and</span> torch.cuda.get_device_capability()[<span class="dv">0</span>] <span class="op">&gt;=</span> <span class="dv">8</span></span>
-<span id="cb7-119"><a href="#cb7-119" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> is_main:</span>
-<span id="cb7-120"><a href="#cb7-120" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Use of mixed precision: </span><span class="sc">{</span>use_bf16<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-121"><a href="#cb7-121" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-122"><a href="#cb7-122" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 5. reduced metrics ----------------------------------------------------</span></span>
-<span id="cb7-123"><a href="#cb7-123" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> all_reduce_sums(loss_sum, correct, n):</span>
-<span id="cb7-124"><a href="#cb7-124" aria-hidden="true" tabindex="-1"></a>        <span class="co">"""Add up the sums of every rank (each rank only saw its share of the data)."""</span></span>
-<span id="cb7-125"><a href="#cb7-125" aria-hidden="true" tabindex="-1"></a>        sums <span class="op">=</span> torch.tensor([loss_sum, correct, n], device<span class="op">=</span>device)</span>
-<span id="cb7-126"><a href="#cb7-126" aria-hidden="true" tabindex="-1"></a>        dist.all_reduce(sums, op<span class="op">=</span>dist.ReduceOp.SUM)</span>
-<span id="cb7-127"><a href="#cb7-127" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> sums.tolist()</span>
-<span id="cb7-128"><a href="#cb7-128" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-129"><a href="#cb7-129" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> train_epoch():</span>
-<span id="cb7-130"><a href="#cb7-130" aria-hidden="true" tabindex="-1"></a>        model.train()</span>
-<span id="cb7-131"><a href="#cb7-131" aria-hidden="true" tabindex="-1"></a>        loss_sum, n <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
-<span id="cb7-132"><a href="#cb7-132" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> train_loader:</span>
-<span id="cb7-133"><a href="#cb7-133" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-134"><a href="#cb7-134" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-135"><a href="#cb7-135" aria-hidden="true" tabindex="-1"></a>            optimizer.zero_grad()</span>
-<span id="cb7-136"><a href="#cb7-136" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.autocast(</span>
-<span id="cb7-137"><a href="#cb7-137" aria-hidden="true" tabindex="-1"></a>                device_type<span class="op">=</span>device.<span class="bu">type</span>, dtype<span class="op">=</span>torch.bfloat16, enabled<span class="op">=</span>use_bf16</span>
-<span id="cb7-138"><a href="#cb7-138" aria-hidden="true" tabindex="-1"></a>            ):</span>
-<span id="cb7-139"><a href="#cb7-139" aria-hidden="true" tabindex="-1"></a>                loss <span class="op">=</span> loss_fn(ddp_model(x), y)</span>
-<span id="cb7-140"><a href="#cb7-140" aria-hidden="true" tabindex="-1"></a>            loss.backward()  <span class="co"># DDP hooks in here: gradients are averaged across ranks</span></span>
-<span id="cb7-141"><a href="#cb7-141" aria-hidden="true" tabindex="-1"></a>            nn.utils.clip_grad_norm_(model.parameters(), <span class="fl">1.0</span>)</span>
-<span id="cb7-142"><a href="#cb7-142" aria-hidden="true" tabindex="-1"></a>            optimizer.step()</span>
-<span id="cb7-143"><a href="#cb7-143" aria-hidden="true" tabindex="-1"></a>            scheduler.step()  <span class="co"># the schedule advances every batch</span></span>
-<span id="cb7-144"><a href="#cb7-144" aria-hidden="true" tabindex="-1"></a>            loss_sum <span class="op">+=</span> loss.item() <span class="op">*</span> x.size(<span class="dv">0</span>)</span>
-<span id="cb7-145"><a href="#cb7-145" aria-hidden="true" tabindex="-1"></a>            n <span class="op">+=</span> x.size(<span class="dv">0</span>)</span>
-<span id="cb7-146"><a href="#cb7-146" aria-hidden="true" tabindex="-1"></a>        loss_sum, _, n <span class="op">=</span> all_reduce_sums(loss_sum, <span class="dv">0</span>, n)</span>
-<span id="cb7-147"><a href="#cb7-147" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_sum <span class="op">/</span> n</span>
-<span id="cb7-148"><a href="#cb7-148" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-149"><a href="#cb7-149" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> evaluate():</span>
-<span id="cb7-150"><a href="#cb7-150" aria-hidden="true" tabindex="-1"></a>        model.<span class="bu">eval</span>()</span>
-<span id="cb7-151"><a href="#cb7-151" aria-hidden="true" tabindex="-1"></a>        correct, n <span class="op">=</span> <span class="dv">0</span>, <span class="dv">0</span></span>
-<span id="cb7-152"><a href="#cb7-152" aria-hidden="true" tabindex="-1"></a>        loss_sum <span class="op">=</span> <span class="fl">0.0</span></span>
-<span id="cb7-153"><a href="#cb7-153" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> val_loader:</span>
-<span id="cb7-154"><a href="#cb7-154" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-155"><a href="#cb7-155" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-156"><a href="#cb7-156" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.inference_mode():</span>
-<span id="cb7-157"><a href="#cb7-157" aria-hidden="true" tabindex="-1"></a>                logits <span class="op">=</span> ddp_model(x)</span>
-<span id="cb7-158"><a href="#cb7-158" aria-hidden="true" tabindex="-1"></a>            loss_sum <span class="op">+=</span> loss_fn(logits, y).item() <span class="op">*</span> x.size(<span class="dv">0</span>)</span>
-<span id="cb7-159"><a href="#cb7-159" aria-hidden="true" tabindex="-1"></a>            correct <span class="op">+=</span> (logits.argmax(dim<span class="op">=</span><span class="dv">1</span>) <span class="op">==</span> y).<span class="bu">sum</span>().item()</span>
-<span id="cb7-160"><a href="#cb7-160" aria-hidden="true" tabindex="-1"></a>            n <span class="op">+=</span> x.size(<span class="dv">0</span>)</span>
-<span id="cb7-161"><a href="#cb7-161" aria-hidden="true" tabindex="-1"></a>        loss_sum, correct, n <span class="op">=</span> all_reduce_sums(loss_sum, correct, n)</span>
-<span id="cb7-162"><a href="#cb7-162" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_sum <span class="op">/</span> n, correct <span class="op">/</span> n</span>
-<span id="cb7-163"><a href="#cb7-163" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-164"><a href="#cb7-164" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 4. one rank with side effects -----------------------------------------</span></span>
-<span id="cb7-165"><a href="#cb7-165" aria-hidden="true" tabindex="-1"></a>    best_acc, wait <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
-<span id="cb7-166"><a href="#cb7-166" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> epoch <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">1</span>, max_epochs <span class="op">+</span> <span class="dv">1</span>):</span>
-<span id="cb7-167"><a href="#cb7-167" aria-hidden="true" tabindex="-1"></a>        sampler.set_epoch(epoch)  <span class="co"># fresh shard assignment every epoch</span></span>
-<span id="cb7-168"><a href="#cb7-168" aria-hidden="true" tabindex="-1"></a>        t0 <span class="op">=</span> time.perf_counter()</span>
-<span id="cb7-169"><a href="#cb7-169" aria-hidden="true" tabindex="-1"></a>        train_loss <span class="op">=</span> train_epoch()</span>
-<span id="cb7-170"><a href="#cb7-170" aria-hidden="true" tabindex="-1"></a>        val_loss, val_acc <span class="op">=</span> evaluate()</span>
-<span id="cb7-171"><a href="#cb7-171" aria-hidden="true" tabindex="-1"></a>        marker <span class="op">=</span> <span class="st">""</span></span>
-<span id="cb7-172"><a href="#cb7-172" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> val_acc <span class="op">&gt;</span> best_acc:  <span class="co"># same reduced metrics: every rank takes the same path</span></span>
-<span id="cb7-173"><a href="#cb7-173" aria-hidden="true" tabindex="-1"></a>            best_acc, wait <span class="op">=</span> val_acc, <span class="dv">0</span></span>
-<span id="cb7-174"><a href="#cb7-174" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> is_main:</span>
-<span id="cb7-175"><a href="#cb7-175" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
-<span id="cb7-176"><a href="#cb7-176" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
-<span id="cb7-177"><a href="#cb7-177" aria-hidden="true" tabindex="-1"></a>                    root <span class="op">/</span> <span class="st">"best_ddp.pt"</span>,</span>
-<span id="cb7-178"><a href="#cb7-178" aria-hidden="true" tabindex="-1"></a>                )</span>
-<span id="cb7-179"><a href="#cb7-179" aria-hidden="true" tabindex="-1"></a>            marker <span class="op">=</span> <span class="st">" *"</span></span>
-<span id="cb7-180"><a href="#cb7-180" aria-hidden="true" tabindex="-1"></a>        <span class="cf">else</span>:</span>
-<span id="cb7-181"><a href="#cb7-181" aria-hidden="true" tabindex="-1"></a>            wait <span class="op">+=</span> <span class="dv">1</span></span>
-<span id="cb7-182"><a href="#cb7-182" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> is_main:</span>
-<span id="cb7-183"><a href="#cb7-183" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
-<span id="cb7-184"><a href="#cb7-184" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
-<span id="cb7-185"><a href="#cb7-185" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  lr </span><span class="sc">{</span>scheduler<span class="sc">.</span>get_last_lr()[<span class="dv">0</span>]<span class="sc">:.2e}</span><span class="ss">  "</span></span>
-<span id="cb7-186"><a href="#cb7-186" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"</span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span>,</span>
-<span id="cb7-187"><a href="#cb7-187" aria-hidden="true" tabindex="-1"></a>                flush<span class="op">=</span><span class="va">True</span>,</span>
-<span id="cb7-188"><a href="#cb7-188" aria-hidden="true" tabindex="-1"></a>            )</span>
-<span id="cb7-189"><a href="#cb7-189" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
-<span id="cb7-190"><a href="#cb7-190" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> is_main:</span>
-<span id="cb7-191"><a href="#cb7-191" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>, flush<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-192"><a href="#cb7-192" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span></span>
-<span id="cb7-193"><a href="#cb7-193" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-194"><a href="#cb7-194" aria-hidden="true" tabindex="-1"></a>    dist.barrier()  <span class="co"># no rank exits while others still expect it in a collective</span></span>
-<span id="cb7-195"><a href="#cb7-195" aria-hidden="true" tabindex="-1"></a>    dist.destroy_process_group()</span>
-<span id="cb7-196"><a href="#cb7-196" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-89"><a href="#cb7-89" aria-hidden="true" tabindex="-1"></a>        <span class="co"># so that the script doesn't fail on CPU:</span></span>
+<span id="cb7-90"><a href="#cb7-90" aria-hidden="true" tabindex="-1"></a>        <span class="st">"pin_memory"</span>: torch.accelerator.is_available(),</span>
+<span id="cb7-91"><a href="#cb7-91" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb7-92"><a href="#cb7-92" aria-hidden="true" tabindex="-1"></a>    train_loader <span class="op">=</span> DataLoader(train, sampler<span class="op">=</span>sampler, <span class="op">**</span>loader_kwargs)</span>
+<span id="cb7-93"><a href="#cb7-93" aria-hidden="true" tabindex="-1"></a>    <span class="co"># each rank evaluates its share of the validation set: no overlap, no image left out</span></span>
+<span id="cb7-94"><a href="#cb7-94" aria-hidden="true" tabindex="-1"></a>    val <span class="op">=</span> Subset(val, <span class="bu">range</span>(rank, <span class="bu">len</span>(val), world_size))</span>
+<span id="cb7-95"><a href="#cb7-95" aria-hidden="true" tabindex="-1"></a>    val_loader <span class="op">=</span> DataLoader(val, <span class="op">**</span>loader_kwargs)</span>
+<span id="cb7-96"><a href="#cb7-96" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> is_main:</span>
+<span id="cb7-97"><a href="#cb7-97" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Train batches per rank: </span><span class="sc">{</span><span class="bu">len</span>(train_loader)<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb7-98"><a href="#cb7-98" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Validation images per rank: </span><span class="sc">{</span><span class="bu">len</span>(val)<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb7-99"><a href="#cb7-99" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-100"><a href="#cb7-100" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 3. the model wrapped in DDP -------------------------------------------</span></span>
+<span id="cb7-101"><a href="#cb7-101" aria-hidden="true" tabindex="-1"></a>    model <span class="op">=</span> Net().to(device)</span>
+<span id="cb7-102"><a href="#cb7-102" aria-hidden="true" tabindex="-1"></a>    ddp_model <span class="op">=</span> DDP(model, device_ids<span class="op">=</span>[local_rank] <span class="cf">if</span> use_accelerator <span class="cf">else</span> <span class="va">None</span>)</span>
+<span id="cb7-103"><a href="#cb7-103" aria-hidden="true" tabindex="-1"></a>    loss_fn <span class="op">=</span> nn.CrossEntropyLoss()</span>
+<span id="cb7-104"><a href="#cb7-104" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(model.parameters(), lr<span class="op">=</span><span class="fl">1e-3</span>, weight_decay<span class="op">=</span><span class="fl">0.01</span>)</span>
+<span id="cb7-105"><a href="#cb7-105" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-106"><a href="#cb7-106" aria-hidden="true" tabindex="-1"></a>    warmup <span class="op">=</span> <span class="bu">len</span>(train_loader)  <span class="co"># warmup: 1 epoch</span></span>
+<span id="cb7-107"><a href="#cb7-107" aria-hidden="true" tabindex="-1"></a>    total_steps <span class="op">=</span> max_epochs <span class="op">*</span> <span class="bu">len</span>(train_loader)</span>
+<span id="cb7-108"><a href="#cb7-108" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-109"><a href="#cb7-109" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> lr_lambda(step):</span>
+<span id="cb7-110"><a href="#cb7-110" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> step <span class="op">&lt;</span> warmup:</span>
+<span id="cb7-111"><a href="#cb7-111" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span> (step <span class="op">+</span> <span class="dv">1</span>) <span class="op">/</span> warmup  <span class="co"># linear ramp from ~0 to 1</span></span>
+<span id="cb7-112"><a href="#cb7-112" aria-hidden="true" tabindex="-1"></a>        progress <span class="op">=</span> (step <span class="op">-</span> warmup) <span class="op">/</span> (total_steps <span class="op">-</span> warmup)</span>
+<span id="cb7-113"><a href="#cb7-113" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="fl">0.5</span> <span class="op">*</span> (<span class="fl">1.0</span> <span class="op">+</span> math.cos(math.pi <span class="op">*</span> progress))  <span class="co"># cosine down to ~0</span></span>
+<span id="cb7-114"><a href="#cb7-114" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-115"><a href="#cb7-115" aria-hidden="true" tabindex="-1"></a>    scheduler <span class="op">=</span> torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)</span>
+<span id="cb7-116"><a href="#cb7-116" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-117"><a href="#cb7-117" aria-hidden="true" tabindex="-1"></a>    <span class="co"># bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it</span></span>
+<span id="cb7-118"><a href="#cb7-118" aria-hidden="true" tabindex="-1"></a>    <span class="co"># runs in emulation and can be slower than plain fp32, hence the gate</span></span>
+<span id="cb7-119"><a href="#cb7-119" aria-hidden="true" tabindex="-1"></a>    use_bf16 <span class="op">=</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span> <span class="kw">and</span> torch.cuda.get_device_capability()[<span class="dv">0</span>] <span class="op">&gt;=</span> <span class="dv">8</span></span>
+<span id="cb7-120"><a href="#cb7-120" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> is_main:</span>
+<span id="cb7-121"><a href="#cb7-121" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Use of mixed precision: </span><span class="sc">{</span>use_bf16<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb7-122"><a href="#cb7-122" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-123"><a href="#cb7-123" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 4. reduced metrics ----------------------------------------------------</span></span>
+<span id="cb7-124"><a href="#cb7-124" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> all_reduce_sums(loss_sum, correct, n):</span>
+<span id="cb7-125"><a href="#cb7-125" aria-hidden="true" tabindex="-1"></a>        <span class="co">"""Add up the sums of every rank (each rank only saw its share of the data)."""</span></span>
+<span id="cb7-126"><a href="#cb7-126" aria-hidden="true" tabindex="-1"></a>        sums <span class="op">=</span> torch.tensor([loss_sum, correct, n], device<span class="op">=</span>device)</span>
+<span id="cb7-127"><a href="#cb7-127" aria-hidden="true" tabindex="-1"></a>        dist.all_reduce(sums, op<span class="op">=</span>dist.ReduceOp.SUM)</span>
+<span id="cb7-128"><a href="#cb7-128" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> sums.tolist()</span>
+<span id="cb7-129"><a href="#cb7-129" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-130"><a href="#cb7-130" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> train_epoch():</span>
+<span id="cb7-131"><a href="#cb7-131" aria-hidden="true" tabindex="-1"></a>        model.train()</span>
+<span id="cb7-132"><a href="#cb7-132" aria-hidden="true" tabindex="-1"></a>        loss_sum, n <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
+<span id="cb7-133"><a href="#cb7-133" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> train_loader:</span>
+<span id="cb7-134"><a href="#cb7-134" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb7-135"><a href="#cb7-135" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb7-136"><a href="#cb7-136" aria-hidden="true" tabindex="-1"></a>            optimizer.zero_grad()</span>
+<span id="cb7-137"><a href="#cb7-137" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.autocast(</span>
+<span id="cb7-138"><a href="#cb7-138" aria-hidden="true" tabindex="-1"></a>                device_type<span class="op">=</span>device.<span class="bu">type</span>, dtype<span class="op">=</span>torch.bfloat16, enabled<span class="op">=</span>use_bf16</span>
+<span id="cb7-139"><a href="#cb7-139" aria-hidden="true" tabindex="-1"></a>            ):</span>
+<span id="cb7-140"><a href="#cb7-140" aria-hidden="true" tabindex="-1"></a>                loss <span class="op">=</span> loss_fn(ddp_model(x), y)</span>
+<span id="cb7-141"><a href="#cb7-141" aria-hidden="true" tabindex="-1"></a>            loss.backward()  <span class="co"># DDP hooks in here: gradients are averaged across ranks</span></span>
+<span id="cb7-142"><a href="#cb7-142" aria-hidden="true" tabindex="-1"></a>            nn.utils.clip_grad_norm_(model.parameters(), <span class="fl">1.0</span>)</span>
+<span id="cb7-143"><a href="#cb7-143" aria-hidden="true" tabindex="-1"></a>            optimizer.step()</span>
+<span id="cb7-144"><a href="#cb7-144" aria-hidden="true" tabindex="-1"></a>            scheduler.step()  <span class="co"># the schedule advances every batch</span></span>
+<span id="cb7-145"><a href="#cb7-145" aria-hidden="true" tabindex="-1"></a>            loss_sum <span class="op">+=</span> loss.item() <span class="op">*</span> x.size(<span class="dv">0</span>)</span>
+<span id="cb7-146"><a href="#cb7-146" aria-hidden="true" tabindex="-1"></a>            n <span class="op">+=</span> x.size(<span class="dv">0</span>)</span>
+<span id="cb7-147"><a href="#cb7-147" aria-hidden="true" tabindex="-1"></a>        loss_sum, _, n <span class="op">=</span> all_reduce_sums(loss_sum, <span class="dv">0</span>, n)</span>
+<span id="cb7-148"><a href="#cb7-148" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_sum <span class="op">/</span> n</span>
+<span id="cb7-149"><a href="#cb7-149" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-150"><a href="#cb7-150" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> evaluate():</span>
+<span id="cb7-151"><a href="#cb7-151" aria-hidden="true" tabindex="-1"></a>        model.<span class="bu">eval</span>()</span>
+<span id="cb7-152"><a href="#cb7-152" aria-hidden="true" tabindex="-1"></a>        correct, n <span class="op">=</span> <span class="dv">0</span>, <span class="dv">0</span></span>
+<span id="cb7-153"><a href="#cb7-153" aria-hidden="true" tabindex="-1"></a>        loss_sum <span class="op">=</span> <span class="fl">0.0</span></span>
+<span id="cb7-154"><a href="#cb7-154" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> val_loader:</span>
+<span id="cb7-155"><a href="#cb7-155" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb7-156"><a href="#cb7-156" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb7-157"><a href="#cb7-157" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.inference_mode():</span>
+<span id="cb7-158"><a href="#cb7-158" aria-hidden="true" tabindex="-1"></a>                logits <span class="op">=</span> ddp_model(x)</span>
+<span id="cb7-159"><a href="#cb7-159" aria-hidden="true" tabindex="-1"></a>            loss_sum <span class="op">+=</span> loss_fn(logits, y).item() <span class="op">*</span> x.size(<span class="dv">0</span>)</span>
+<span id="cb7-160"><a href="#cb7-160" aria-hidden="true" tabindex="-1"></a>            correct <span class="op">+=</span> (logits.argmax(dim<span class="op">=</span><span class="dv">1</span>) <span class="op">==</span> y).<span class="bu">sum</span>().item()</span>
+<span id="cb7-161"><a href="#cb7-161" aria-hidden="true" tabindex="-1"></a>            n <span class="op">+=</span> x.size(<span class="dv">0</span>)</span>
+<span id="cb7-162"><a href="#cb7-162" aria-hidden="true" tabindex="-1"></a>        loss_sum, correct, n <span class="op">=</span> all_reduce_sums(loss_sum, correct, n)</span>
+<span id="cb7-163"><a href="#cb7-163" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_sum <span class="op">/</span> n, correct <span class="op">/</span> n</span>
+<span id="cb7-164"><a href="#cb7-164" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-165"><a href="#cb7-165" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- 5. one rank with side effects -----------------------------------------</span></span>
+<span id="cb7-166"><a href="#cb7-166" aria-hidden="true" tabindex="-1"></a>    best_acc, wait <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
+<span id="cb7-167"><a href="#cb7-167" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> epoch <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">1</span>, max_epochs <span class="op">+</span> <span class="dv">1</span>):</span>
+<span id="cb7-168"><a href="#cb7-168" aria-hidden="true" tabindex="-1"></a>        sampler.set_epoch(epoch)  <span class="co"># fresh shard assignment every epoch</span></span>
+<span id="cb7-169"><a href="#cb7-169" aria-hidden="true" tabindex="-1"></a>        t0 <span class="op">=</span> time.perf_counter()</span>
+<span id="cb7-170"><a href="#cb7-170" aria-hidden="true" tabindex="-1"></a>        train_loss <span class="op">=</span> train_epoch()</span>
+<span id="cb7-171"><a href="#cb7-171" aria-hidden="true" tabindex="-1"></a>        val_loss, val_acc <span class="op">=</span> evaluate()</span>
+<span id="cb7-172"><a href="#cb7-172" aria-hidden="true" tabindex="-1"></a>        marker <span class="op">=</span> <span class="st">""</span></span>
+<span id="cb7-173"><a href="#cb7-173" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> val_acc <span class="op">&gt;</span> best_acc:  <span class="co"># same reduced metrics: every rank takes the same path</span></span>
+<span id="cb7-174"><a href="#cb7-174" aria-hidden="true" tabindex="-1"></a>            best_acc, wait <span class="op">=</span> val_acc, <span class="dv">0</span></span>
+<span id="cb7-175"><a href="#cb7-175" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> is_main:</span>
+<span id="cb7-176"><a href="#cb7-176" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
+<span id="cb7-177"><a href="#cb7-177" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
+<span id="cb7-178"><a href="#cb7-178" aria-hidden="true" tabindex="-1"></a>                    root <span class="op">/</span> <span class="st">"best_ddp.pt"</span>,</span>
+<span id="cb7-179"><a href="#cb7-179" aria-hidden="true" tabindex="-1"></a>                )</span>
+<span id="cb7-180"><a href="#cb7-180" aria-hidden="true" tabindex="-1"></a>            marker <span class="op">=</span> <span class="st">" *"</span></span>
+<span id="cb7-181"><a href="#cb7-181" aria-hidden="true" tabindex="-1"></a>        <span class="cf">else</span>:</span>
+<span id="cb7-182"><a href="#cb7-182" aria-hidden="true" tabindex="-1"></a>            wait <span class="op">+=</span> <span class="dv">1</span></span>
+<span id="cb7-183"><a href="#cb7-183" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> is_main:</span>
+<span id="cb7-184"><a href="#cb7-184" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
+<span id="cb7-185"><a href="#cb7-185" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
+<span id="cb7-186"><a href="#cb7-186" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  lr </span><span class="sc">{</span>scheduler<span class="sc">.</span>get_last_lr()[<span class="dv">0</span>]<span class="sc">:.2e}</span><span class="ss">  "</span></span>
+<span id="cb7-187"><a href="#cb7-187" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"</span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span>,</span>
+<span id="cb7-188"><a href="#cb7-188" aria-hidden="true" tabindex="-1"></a>                flush<span class="op">=</span><span class="va">True</span>,</span>
+<span id="cb7-189"><a href="#cb7-189" aria-hidden="true" tabindex="-1"></a>            )</span>
+<span id="cb7-190"><a href="#cb7-190" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
+<span id="cb7-191"><a href="#cb7-191" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> is_main:</span>
+<span id="cb7-192"><a href="#cb7-192" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>, flush<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb7-193"><a href="#cb7-193" aria-hidden="true" tabindex="-1"></a>            <span class="cf">break</span></span>
+<span id="cb7-194"><a href="#cb7-194" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-195"><a href="#cb7-195" aria-hidden="true" tabindex="-1"></a>    dist.barrier()  <span class="co"># no rank exits while others still expect it in a collective</span></span>
+<span id="cb7-196"><a href="#cb7-196" aria-hidden="true" tabindex="-1"></a>    dist.destroy_process_group()</span>
 <span id="cb7-197"><a href="#cb7-197" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-198"><a href="#cb7-198" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
-<span id="cb7-199"><a href="#cb7-199" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb7-198"><a href="#cb7-198" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-199"><a href="#cb7-199" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
+<span id="cb7-200"><a href="#cb7-200" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 </div>
 </div>
@@ -922,25 +923,8 @@ Backend: gloo
 Train batches per rank: 169
 Validation images per rank: 2700
 Use of mixed precision: False
-epoch  1  train 1.805  val 1.363  acc 50.3%  lr 1.00e-03  73.8 s *
-epoch  2  train 1.256  val 1.200  acc 56.8%  lr 0.00e+00  68.0 s *
-
-
-UserWarning: 'pin_memory' argument is set as true but no accelerator is found, then device pinned memory won't be used.
-  super().__init__(loader)
-/project/def-sponsor00/pt_env/lib/python3.14/site-packages/torch/utils/data/dataloader.py:437: UserWarning: This DataLoader will create 3 worker processes in total. Our suggested max number of worker in current system is 2, which is smaller than what this DataLoader is going to create. Please be aware that excessive worker creation might get DataLoader running slow or even freeze, lower the worker number to avoid potential slowness/freeze if necessary.
-
-
-
-epoch  1  train 1.805  val 1.363  acc 50.3%  lr 1.00e-03  67.8 s *
-epoch  2  train 1.241  val 1.112  acc 60.9%  lr 9.87e-04  60.1 s *
-epoch  3  train 1.017  val 0.934  acc 67.4%  lr 9.50e-04  67.7 s *
-epoch  4  train 0.881  val 0.851  acc 69.3%  lr 8.91e-04  60.0 s *
-epoch  5  train 0.807  val 0.877  acc 67.9%  lr 8.12e-04  59.8 s
-epoch  6  train 0.758  val 0.845  acc 70.1%  lr 7.17e-04  63.5 s *
-epoch  7  train 0.708  val 0.791  acc 71.9%  lr 6.11e-04  63.4 s *
-epoch  8  train 0.675  val 0.734  acc 74.1%  lr 5.00e-04  60.1 s *
-epoch  9  train 0.648  val 0.682  acc 75.9%  lr 3.89e-04  60.8 s *</code></pre>
+epoch  1  train 1.802  val 1.370  acc 48.7%  lr 1.00e-03  68.1 s *
+epoch  2  train 1.252  val 1.202  acc 56.7%  lr 0.00e+00  61.0 s *</code></pre>
 <p>And with 2 processes on the CPUs of my laptop:</p>
 <pre><code>Torch version: 2.13.0+cu130
 World size: 2

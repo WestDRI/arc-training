@@ -633,6 +633,8 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <section id="the-validation-pipeline" class="level2">
 <h2 class="anchored" data-anchor-id="the-validation-pipeline">The validation pipeline</h2>
 <p>A model needs every input as a <span class="codelike">float32</span> tensor of the same shape, with values in a comparable range. For evaluation, this conversion must be deterministic.</p>
+<p>In addition to <code>T.ToImage</code> and <code>T.ToDtype</code> that we saw in the previous section, we will use <a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html"><code>T.Normalize</code></a> which standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the <a href="https://en.wikipedia.org/wiki/ImageNet">ImageNet dataset</a> because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable.</p>
+<p>Let’s explore what happens to our images as they move through the pipeline.</p>
 <p><a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToImage.html"><code>T.ToImage()</code></a> turns the PIL image into a <span class="codelike">uint8</span> tensor of shape <code>(3, 64, 64)</code> (channels first, which is the layout that PyTorch expects). The values are raw pixel intensities from <code>0</code> to <code>255</code>:</p>
 <div id="2d7e8a4e" class="cell" data-execution_count="6">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> T.ToImage()(img)</span>
@@ -660,7 +662,6 @@ Min, max: 0.169, 0.463</code></pre>
 <div class="note">
 <p>Older versions of PyTorch used <code>transforms.ToTensor()</code>: the modern v2 equivalent is <code>ToImage()</code> followed by <code>ToDtype(torch.float32, scale=True)</code>.</p>
 </div>
-<p><a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html"><code>T.Normalize</code></a> standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the <a href="https://en.wikipedia.org/wiki/ImageNet">ImageNet dataset</a> because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable:</p>
 <div id="2ada15c0" class="cell" data-execution_count="8">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>IMAGENET_MEAN <span class="op">=</span> [<span class="fl">0.485</span>, <span class="fl">0.456</span>, <span class="fl">0.406</span>]</span>
 <span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>IMAGENET_STD <span class="op">=</span> [<span class="fl">0.229</span>, <span class="fl">0.224</span>, <span class="fl">0.225</span>]</span>
@@ -675,7 +676,7 @@ Tensor type: torch.float32
 Min, max: -1.38, 0.25</code></pre>
 </div>
 </div>
-<p>Let’s combine the three steps with <code>T.Compose</code>:</p>
+<p>Let’s combine the three steps with <code>T.Compose</code> (<code>T.Normalize()</code> goes at the end because it needs tensors as inputs):</p>
 <div id="3f81a0f9" class="cell" data-execution_count="9">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>val_tf <span class="op">=</span> T.Compose(</span>
 <span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>    [</span>
@@ -695,7 +696,9 @@ Min, max: -1.38, 0.25</code></pre>
 </div>
 <p>EuroSAT is darker and greener than the average ImageNet photo. When training a model from scratch, computing your own dataset statistics is a legitimate choice; what matters is using the same statistics everywhere for consistency.</p>
 </div>
+<div class="note">
 <p>Two things that you will usually need for your own data are missing from this pipeline. EuroSAT images are all 64 × 64 pixels, so there is no <a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Resize.html"><code>T.Resize</code></a>, and the crop is deterministic at evaluation time, so there is no random crop. For mixed-size images, the standard evaluation recipe is <code>T.Resize(256)</code> followed by <a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.CenterCrop.html"><code>T.CenterCrop(224)</code></a>.</p>
+</div>
 </section>
 <section id="data-augmentation" class="level2">
 <h2 class="anchored" data-anchor-id="data-augmentation">Data augmentation</h2>
@@ -737,9 +740,9 @@ Min, max: -1.38, 0.25</code></pre>
 <p>The size of your dataset dictates how aggressively you should augment.</p>
 <table class="caption-top table">
 <colgroup>
-<col style="width: 33%">
-<col style="width: 33%">
-<col style="width: 33%">
+<col style="width: 16%">
+<col style="width: 70%">
+<col style="width: 12%">
 </colgroup>
 <thead>
 <tr class="header">
@@ -771,19 +774,29 @@ Min, max: -1.38, 0.25</code></pre>
 </tr>
 </tbody>
 </table>
-<p><br>Our dataset contains 27K images (including the validation set). This puts us in the medium category, and a standard approach with <strong>3 or 4 techniques</strong> should be reasonable.</p>
+<div class="info">
+<p>Our dataset contains 27K images (including the validation set). This puts us in the medium category, and a standard approach with <strong>3 techniques</strong> should be reasonable.</p>
+</div>
 </section>
 <section id="which-ones-to-use" class="level4">
 <h4 class="anchored" data-anchor-id="which-ones-to-use">Which ones to use?</h4>
 <p>Which augmentation to choose is domain-specific: every transform must be label-preserving and representative of real variation. Which transform will respect this depends on the type of data.</p>
 <p>For instance, geometric flips and rotations would not work for handwritten digits (rotations would turn some 6s into 9s, and flipping text left to right destroys it). For satellite images, which look straight down, however, a field, a highway, or a lake flipped or rotated still belongs to the same class.</p>
 <p>Conversely, photometric jitter on satellite images could be tricky: colour carries a physical signal there (e.g.&nbsp;vegetation vs water), but it is safe for handwritten digits.</p>
+<div class="info">
+<p>We will chose flips (horizontal and vertical) and rotations as augmentation techniques for this dataset.</p>
+</div>
 </section>
 </section>
 </section>
 <section id="the-training-pipeline" class="level2">
 <h2 class="anchored" data-anchor-id="the-training-pipeline">The training pipeline</h2>
-<p><code>ToDtype</code> and <code>Normalize</code> stay at the end: they produce the float tensor the model needs, exactly as the validation pipeline does. The open question is where <code>T.ToImage()</code> goes. The tempting answer is first: everything after it is then a tensor, and geometry on <span class="codelike">uint8</span> tensors is cheaper than on <span class="codelike">float32</span>. This is the order we started with. Before keeping it, let’s time both orders on 200 decoded training images:</p>
+<p>In addition to the 3 transforms we used for the validation pipeline, we will use <code>T.RandomHorizontalFlip()</code>, <code>T.RandomVerticalFlip()</code>, and <code>T.RandomRotation()</code> as our augmentation techniques.</p>
+<p>Now comes the question of the order…</p>
+<p><code>T.Normalize()</code> stays at the end because it needs tensors as inputs and it outputs pixel values out of the standard range that other image transformations expect.</p>
+<p><code>T.ToDtype</code> remains second last: applying our random transformations on <span class="codelike">float32</span> would be computationally expensive.</p>
+<p>The order of the 3 random transforms shouldn’t matter.</p>
+<p>The open question is where <code>T.ToImage()</code> goes. The tempting answer is first: everything after it is then a tensor. Let’s do some benchmarking on both orders on 200 decoded training images:</p>
 <div id="d90771ed" class="cell" data-execution_count="11">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a>images <span class="op">=</span> [eurosat[i][<span class="dv">0</span>] <span class="cf">for</span> i <span class="kw">in</span> idx[<span class="st">"train"</span>][:<span class="dv">200</span>]]</span>
 <span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>random_part <span class="op">=</span> [T.RandomHorizontalFlip(), T.RandomVerticalFlip(), T.RandomRotation(<span class="dv">90</span>)]</span>
@@ -805,7 +818,7 @@ ToImage last:  181 µs per image</code></pre>
 </div>
 </div>
 <p>The two orders apply the same augmentations, yet the second one is about 2.5 times faster. On a PIL image, a v2 transform delegates the geometry to Pillow. On a tensor, it does the geometry itself: a rotation builds an affine grid and resamples the image with <code>grid_sample</code>. On 64 × 64 images, the fixed cost of these operations far outweighs the work on the pixels. On my laptop, one rotation takes about 90 µs on a PIL image and about 430 µs on a tensor (about 80 µs and 310 µs on the training cluster).</p>
-<p>So the random transforms act on the PIL image, and <code>ToImage()</code> converts the result:</p>
+<p>So the random transforms act on the PIL image, and <code>T.ToImage()</code> converts the result:</p>
 <div id="312c56db" class="cell" data-execution_count="12">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb18"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a>train_tf <span class="op">=</span> T.Compose(</span>
 <span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>    [</span>
@@ -818,10 +831,13 @@ ToImage last:  181 µs per image</code></pre>
 <span id="cb18-9"><a href="#cb18-9" aria-hidden="true" tabindex="-1"></a>    ]</span>
 <span id="cb18-10"><a href="#cb18-10" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div class="note">
-<p>The order of a pipeline looks like a detail that intuition can settle. It is not: nothing in the documentation says which order is faster, and the answer can depend on the image size and on the hardware. We only found it by timing both orders on a few hundred images, which takes a fraction of a second. Without that test, an epoch of our training loop took about 19 s instead of 11 s on my laptop when the data was loaded in the main process (6.5 s instead of 4.5 s with 3 workers). All the benchmarks done <a href="../../ai/pt2/pt2_load_optim.html">later to optimize the data loading</a> show different results with a different pipeline order as well. It is thus important to figure out what works best early on.</p>
-<p><strong>Before a long run, benchmark the pieces at small scale, on the hardware the run will use.</strong></p>
-<p>Of note, you might want to reboot your machine before running benchmark tests as I have noticed CPU drift in my system after for instance a Zoom meeting. It is also important not to run anything else while you benchmark.</p>
+<div class="info">
+<p>To sum up the order of transforms in <code>T.Compose()</code>:</p>
+<ul>
+<li>PIL image augmentation first, then</li>
+<li>type and scale conversions, and finally</li>
+<li>standardization last.</li>
+</ul>
 </div>
 <p>Here is one image (a highway) next to seven versions of it produced by the random part of the pipeline:</p>
 <div id="2df04ab2" class="cell" data-execution_count="13">
