@@ -247,7 +247,8 @@ def main():
         "batch_size": 64,
         "num_workers": 3,
         "persistent_workers": True,
-        "pin_memory": True,
+        # so that the script doesn't fail on CPU:
+        "pin_memory": torch.accelerator.is_available(),
     }
     train_loader = DataLoader(train, sampler=sampler, **loader_kwargs)
     # each rank evaluates its share of the validation set: no overlap, no image left out
@@ -280,7 +281,7 @@ def main():
     if is_main:
         print(f"Use of mixed precision: {use_bf16}")
 
-    # --- 5. reduced metrics ----------------------------------------------------
+    # --- 4. reduced metrics ----------------------------------------------------
     def all_reduce_sums(loss_sum, correct, n):
         """Add up the sums of every rank (each rank only saw its share of the data)."""
         sums = torch.tensor([loss_sum, correct, n], device=device)
@@ -322,7 +323,7 @@ def main():
         loss_sum, correct, n = all_reduce_sums(loss_sum, correct, n)
         return loss_sum / n, correct / n
 
-    # --- 4. one rank with side effects -----------------------------------------
+    # --- 5. one rank with side effects -----------------------------------------
     best_acc, wait = 0.0, 0
     for epoch in range(1, max_epochs + 1):
         sampler.set_epoch(epoch)  # fresh shard assignment every epoch
@@ -381,8 +382,8 @@ Backend: gloo
 Train batches per rank: 169
 Validation images per rank: 2700
 Use of mixed precision: False
-epoch  1  train 1.805  val 1.363  acc 50.3%  lr 1.00e-03  73.8 s *
-epoch  2  train 1.256  val 1.200  acc 56.8%  lr 0.00e+00  68.0 s *
+epoch  1  train 1.802  val 1.370  acc 48.7%  lr 1.00e-03  68.1 s *
+epoch  2  train 1.252  val 1.202  acc 56.7%  lr 0.00e+00  61.0 s *
 ```
 
 And with 2 processes on the CPUs of my laptop:
