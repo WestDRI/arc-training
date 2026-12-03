@@ -92,7 +92,7 @@ div.csl-indent {
 <script src="../../site_libs/quarto-search/quarto-search.js"></script>
 <meta name="quarto:offset" content="../../">
 <link href="../../ai/pt2/pt2_evaluation.html" rel="next">
-<link href="../../ai/pt2/pt2_speed.html" rel="prev">
+<link href="../../ai/pt2/pt2_train_optim.html" rel="prev">
 <link href="../..//img/favicon_sfu.png" rel="icon" type="image/png">
 <script src="../../site_libs/quarto-html/quarto.js" type="module"></script>
 <script src="../../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
@@ -471,8 +471,8 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_parallel_loading.html" class="sidebar-item-text sidebar-link">
- <span class="menu-text">Loading data in parallel</span></a>
+  <a href="../../ai/pt2/pt2_load_optim.html" class="sidebar-item-text sidebar-link">
+ <span class="menu-text">Data loading optimizations</span></a>
   </div>
 </li>
           <li class="sidebar-item">
@@ -483,7 +483,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_speed.html" class="sidebar-item-text sidebar-link">
+  <a href="../../ai/pt2/pt2_train_optim.html" class="sidebar-item-text sidebar-link">
  <span class="menu-text">Faster training</span></a>
   </div>
 </li>
@@ -664,6 +664,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <section id="the-fine-tuning-script" class="level2">
 <h2 class="anchored" data-anchor-id="the-fine-tuning-script">The fine-tuning script</h2>
 <p>Let’s wrap everything in <span class="codelike">finetune.py</span>. The data pipeline, the mixed precision, the clipping, and the early stopping are those of <a href="../../ai/pt2/pt2_training.html">train.py</a>. The changes make the loop work for two phases:</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb7"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">nano</span> finetune.py</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="callout callout-style-default callout-note no-icon callout-titled">
 <div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-1-contents" aria-controls="callout-1" aria-expanded="false" aria-label="Toggle callout">
 <div class="callout-icon-container">
@@ -676,204 +677,205 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </div>
 <div id="callout-1" class="callout-1-contents callout-collapse collapse">
 <div class="callout-body-container callout-body">
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> math  <span class="co"># for the cosine schedule</span></span>
-<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> time  <span class="co"># to time epochs</span></span>
-<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
-<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
-<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torch <span class="im">import</span> nn</span>
-<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torch.utils.data <span class="im">import</span> DataLoader, Subset</span>
-<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchmetrics <span class="im">import</span> MeanMetric</span>
-<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchmetrics.classification <span class="im">import</span> MulticlassAccuracy</span>
-<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.datasets <span class="im">import</span> EuroSAT</span>
-<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.models <span class="im">import</span> ResNet18_Weights, resnet18</span>
-<span id="cb7-12"><a href="#cb7-12" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.transforms <span class="im">import</span> v2 <span class="im">as</span> T</span>
-<span id="cb7-13"><a href="#cb7-13" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-14"><a href="#cb7-14" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-15"><a href="#cb7-15" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> main():</span>
-<span id="cb7-16"><a href="#cb7-16" aria-hidden="true" tabindex="-1"></a>    device <span class="op">=</span> (</span>
-<span id="cb7-17"><a href="#cb7-17" aria-hidden="true" tabindex="-1"></a>        torch.accelerator.current_accelerator()</span>
-<span id="cb7-18"><a href="#cb7-18" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> torch.accelerator.is_available()</span>
-<span id="cb7-19"><a href="#cb7-19" aria-hidden="true" tabindex="-1"></a>        <span class="cf">else</span> torch.device(<span class="st">"cpu"</span>)</span>
-<span id="cb7-20"><a href="#cb7-20" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-21"><a href="#cb7-21" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Torch version: </span><span class="sc">{</span>torch<span class="sc">.</span>__version__<span class="sc">}</span><span class="ch">\n</span><span class="ss">Device: </span><span class="sc">{</span>device<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-22"><a href="#cb7-22" aria-hidden="true" tabindex="-1"></a>    torch.manual_seed(<span class="dv">42</span>)</span>
-<span id="cb7-23"><a href="#cb7-23" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-24"><a href="#cb7-24" aria-hidden="true" tabindex="-1"></a>    root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span>
-<span id="cb7-25"><a href="#cb7-25" aria-hidden="true" tabindex="-1"></a>    IMAGENET_MEAN, IMAGENET_STD <span class="op">=</span> [<span class="fl">0.485</span>, <span class="fl">0.456</span>, <span class="fl">0.406</span>], [<span class="fl">0.229</span>, <span class="fl">0.224</span>, <span class="fl">0.225</span>]</span>
-<span id="cb7-26"><a href="#cb7-26" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-27"><a href="#cb7-27" aria-hidden="true" tabindex="-1"></a>    train_tf <span class="op">=</span> T.Compose(</span>
-<span id="cb7-28"><a href="#cb7-28" aria-hidden="true" tabindex="-1"></a>        [</span>
-<span id="cb7-29"><a href="#cb7-29" aria-hidden="true" tabindex="-1"></a>            T.ToImage(),</span>
-<span id="cb7-30"><a href="#cb7-30" aria-hidden="true" tabindex="-1"></a>            T.RandomHorizontalFlip(),</span>
-<span id="cb7-31"><a href="#cb7-31" aria-hidden="true" tabindex="-1"></a>            T.RandomVerticalFlip(),</span>
-<span id="cb7-32"><a href="#cb7-32" aria-hidden="true" tabindex="-1"></a>            T.RandomRotation(<span class="dv">90</span>),</span>
-<span id="cb7-33"><a href="#cb7-33" aria-hidden="true" tabindex="-1"></a>            T.ToDtype(torch.float32, scale<span class="op">=</span><span class="va">True</span>),</span>
-<span id="cb7-34"><a href="#cb7-34" aria-hidden="true" tabindex="-1"></a>            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),</span>
-<span id="cb7-35"><a href="#cb7-35" aria-hidden="true" tabindex="-1"></a>        ]</span>
-<span id="cb7-36"><a href="#cb7-36" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-37"><a href="#cb7-37" aria-hidden="true" tabindex="-1"></a>    val_tf <span class="op">=</span> T.Compose(</span>
-<span id="cb7-38"><a href="#cb7-38" aria-hidden="true" tabindex="-1"></a>        [</span>
-<span id="cb7-39"><a href="#cb7-39" aria-hidden="true" tabindex="-1"></a>            T.ToImage(),</span>
-<span id="cb7-40"><a href="#cb7-40" aria-hidden="true" tabindex="-1"></a>            T.ToDtype(torch.float32, scale<span class="op">=</span><span class="va">True</span>),</span>
-<span id="cb7-41"><a href="#cb7-41" aria-hidden="true" tabindex="-1"></a>            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),</span>
-<span id="cb7-42"><a href="#cb7-42" aria-hidden="true" tabindex="-1"></a>        ]</span>
-<span id="cb7-43"><a href="#cb7-43" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-44"><a href="#cb7-44" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-45"><a href="#cb7-45" aria-hidden="true" tabindex="-1"></a>    idx <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"split.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-46"><a href="#cb7-46" aria-hidden="true" tabindex="-1"></a>    train <span class="op">=</span> Subset(EuroSAT(root<span class="op">=</span>root, transform<span class="op">=</span>train_tf), idx[<span class="st">"train"</span>])</span>
-<span id="cb7-47"><a href="#cb7-47" aria-hidden="true" tabindex="-1"></a>    val <span class="op">=</span> Subset(EuroSAT(root<span class="op">=</span>root, transform<span class="op">=</span>val_tf), idx[<span class="st">"val"</span>])</span>
-<span id="cb7-48"><a href="#cb7-48" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-49"><a href="#cb7-49" aria-hidden="true" tabindex="-1"></a>    loader_kwargs <span class="op">=</span> {</span>
-<span id="cb7-50"><a href="#cb7-50" aria-hidden="true" tabindex="-1"></a>        <span class="st">"batch_size"</span>: <span class="dv">64</span>,</span>
-<span id="cb7-51"><a href="#cb7-51" aria-hidden="true" tabindex="-1"></a>        <span class="st">"num_workers"</span>: <span class="dv">3</span>,</span>
-<span id="cb7-52"><a href="#cb7-52" aria-hidden="true" tabindex="-1"></a>        <span class="st">"prefetch_factor"</span>: <span class="dv">3</span>,</span>
-<span id="cb7-53"><a href="#cb7-53" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb7-54"><a href="#cb7-54" aria-hidden="true" tabindex="-1"></a>    train_loader <span class="op">=</span> DataLoader(</span>
-<span id="cb7-55"><a href="#cb7-55" aria-hidden="true" tabindex="-1"></a>        train,</span>
-<span id="cb7-56"><a href="#cb7-56" aria-hidden="true" tabindex="-1"></a>        shuffle<span class="op">=</span><span class="va">True</span>,</span>
-<span id="cb7-57"><a href="#cb7-57" aria-hidden="true" tabindex="-1"></a>        generator<span class="op">=</span>torch.Generator().manual_seed(<span class="dv">42</span>),</span>
-<span id="cb7-58"><a href="#cb7-58" aria-hidden="true" tabindex="-1"></a>        <span class="op">**</span>loader_kwargs,</span>
-<span id="cb7-59"><a href="#cb7-59" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-60"><a href="#cb7-60" aria-hidden="true" tabindex="-1"></a>    val_loader <span class="op">=</span> DataLoader(val, <span class="op">**</span>loader_kwargs)</span>
-<span id="cb7-61"><a href="#cb7-61" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Train batches: </span><span class="sc">{</span><span class="bu">len</span>(train_loader)<span class="sc">}</span><span class="ch">\n</span><span class="ss">Val batches: </span><span class="sc">{</span><span class="bu">len</span>(val_loader)<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-62"><a href="#cb7-62" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-63"><a href="#cb7-63" aria-hidden="true" tabindex="-1"></a>    weights <span class="op">=</span> ResNet18_Weights.IMAGENET1K_V1  <span class="co"># the original ImageNet recipe</span></span>
-<span id="cb7-64"><a href="#cb7-64" aria-hidden="true" tabindex="-1"></a>    model <span class="op">=</span> resnet18(weights<span class="op">=</span>weights).to(device)</span>
-<span id="cb7-65"><a href="#cb7-65" aria-hidden="true" tabindex="-1"></a>    model.fc <span class="op">=</span> nn.Linear(<span class="dv">512</span>, <span class="dv">10</span>).to(device)  <span class="co"># new head scoring our 10 classes</span></span>
-<span id="cb7-66"><a href="#cb7-66" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Parameters: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> model.parameters())<span class="sc">:,}</span><span class="ss">"</span>)</span>
-<span id="cb7-67"><a href="#cb7-67" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-68"><a href="#cb7-68" aria-hidden="true" tabindex="-1"></a>    loss_fn <span class="op">=</span> nn.CrossEntropyLoss()</span>
-<span id="cb7-69"><a href="#cb7-69" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-70"><a href="#cb7-70" aria-hidden="true" tabindex="-1"></a>    <span class="co"># bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it</span></span>
-<span id="cb7-71"><a href="#cb7-71" aria-hidden="true" tabindex="-1"></a>    <span class="co"># runs in emulation and can be slower than plain fp32, hence the gate</span></span>
-<span id="cb7-72"><a href="#cb7-72" aria-hidden="true" tabindex="-1"></a>    use_bf16 <span class="op">=</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span> <span class="kw">and</span> torch.cuda.get_device_capability()[<span class="dv">0</span>] <span class="op">&gt;=</span> <span class="dv">8</span></span>
-<span id="cb7-73"><a href="#cb7-73" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Use of mixed precision: </span><span class="sc">{</span>use_bf16<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-74"><a href="#cb7-74" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-75"><a href="#cb7-75" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> make_scheduler(optimizer, max_epochs):</span>
-<span id="cb7-76"><a href="#cb7-76" aria-hidden="true" tabindex="-1"></a>        <span class="co">"""Warmup (1 epoch) + cosine decay over the epochs of one phase."""</span></span>
-<span id="cb7-77"><a href="#cb7-77" aria-hidden="true" tabindex="-1"></a>        warmup <span class="op">=</span> <span class="bu">len</span>(train_loader)</span>
-<span id="cb7-78"><a href="#cb7-78" aria-hidden="true" tabindex="-1"></a>        total_steps <span class="op">=</span> max_epochs <span class="op">*</span> <span class="bu">len</span>(train_loader)</span>
-<span id="cb7-79"><a href="#cb7-79" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-80"><a href="#cb7-80" aria-hidden="true" tabindex="-1"></a>        <span class="kw">def</span> lr_lambda(step):</span>
-<span id="cb7-81"><a href="#cb7-81" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> step <span class="op">&lt;</span> warmup:</span>
-<span id="cb7-82"><a href="#cb7-82" aria-hidden="true" tabindex="-1"></a>                <span class="cf">return</span> (step <span class="op">+</span> <span class="dv">1</span>) <span class="op">/</span> warmup  <span class="co"># linear ramp from ~0 to 1</span></span>
-<span id="cb7-83"><a href="#cb7-83" aria-hidden="true" tabindex="-1"></a>            progress <span class="op">=</span> (step <span class="op">-</span> warmup) <span class="op">/</span> (total_steps <span class="op">-</span> warmup)</span>
-<span id="cb7-84"><a href="#cb7-84" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span> <span class="fl">0.5</span> <span class="op">*</span> (<span class="fl">1.0</span> <span class="op">+</span> math.cos(math.pi <span class="op">*</span> progress))  <span class="co"># cosine down to ~0</span></span>
-<span id="cb7-85"><a href="#cb7-85" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-86"><a href="#cb7-86" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)</span>
-<span id="cb7-87"><a href="#cb7-87" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-88"><a href="#cb7-88" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> train_epoch(optimizer, scheduler, trainable):</span>
-<span id="cb7-89"><a href="#cb7-89" aria-hidden="true" tabindex="-1"></a>        model.train()</span>
-<span id="cb7-90"><a href="#cb7-90" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> freeze_bn:  <span class="co"># phase 1: the pretrained normalization stays put too</span></span>
-<span id="cb7-91"><a href="#cb7-91" aria-hidden="true" tabindex="-1"></a>            <span class="cf">for</span> m <span class="kw">in</span> model.modules():</span>
-<span id="cb7-92"><a href="#cb7-92" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="bu">isinstance</span>(m, nn.BatchNorm2d):</span>
-<span id="cb7-93"><a href="#cb7-93" aria-hidden="true" tabindex="-1"></a>                    m.<span class="bu">eval</span>()</span>
-<span id="cb7-94"><a href="#cb7-94" aria-hidden="true" tabindex="-1"></a>        loss_metric <span class="op">=</span> MeanMetric().to(device)</span>
-<span id="cb7-95"><a href="#cb7-95" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> train_loader:</span>
-<span id="cb7-96"><a href="#cb7-96" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-97"><a href="#cb7-97" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-98"><a href="#cb7-98" aria-hidden="true" tabindex="-1"></a>            optimizer.zero_grad()</span>
-<span id="cb7-99"><a href="#cb7-99" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.autocast(</span>
-<span id="cb7-100"><a href="#cb7-100" aria-hidden="true" tabindex="-1"></a>                device_type<span class="op">=</span>device.<span class="bu">type</span>, dtype<span class="op">=</span>torch.bfloat16, enabled<span class="op">=</span>use_bf16</span>
-<span id="cb7-101"><a href="#cb7-101" aria-hidden="true" tabindex="-1"></a>            ):</span>
-<span id="cb7-102"><a href="#cb7-102" aria-hidden="true" tabindex="-1"></a>                loss <span class="op">=</span> loss_fn(model(x), y)</span>
-<span id="cb7-103"><a href="#cb7-103" aria-hidden="true" tabindex="-1"></a>            loss.backward()</span>
-<span id="cb7-104"><a href="#cb7-104" aria-hidden="true" tabindex="-1"></a>            nn.utils.clip_grad_norm_(trainable, <span class="fl">1.0</span>)</span>
-<span id="cb7-105"><a href="#cb7-105" aria-hidden="true" tabindex="-1"></a>            optimizer.step()</span>
-<span id="cb7-106"><a href="#cb7-106" aria-hidden="true" tabindex="-1"></a>            scheduler.step()  <span class="co"># the schedule advances every batch</span></span>
-<span id="cb7-107"><a href="#cb7-107" aria-hidden="true" tabindex="-1"></a>            loss_metric.update(loss.detach(), weight<span class="op">=</span>x.size(<span class="dv">0</span>))</span>
-<span id="cb7-108"><a href="#cb7-108" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_metric.compute().item()</span>
-<span id="cb7-109"><a href="#cb7-109" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-110"><a href="#cb7-110" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> evaluate():</span>
-<span id="cb7-111"><a href="#cb7-111" aria-hidden="true" tabindex="-1"></a>        model.<span class="bu">eval</span>()</span>
-<span id="cb7-112"><a href="#cb7-112" aria-hidden="true" tabindex="-1"></a>        loss_metric <span class="op">=</span> MeanMetric().to(device)</span>
-<span id="cb7-113"><a href="#cb7-113" aria-hidden="true" tabindex="-1"></a>        acc_metric <span class="op">=</span> MulticlassAccuracy(num_classes<span class="op">=</span><span class="dv">10</span>).to(device)</span>
-<span id="cb7-114"><a href="#cb7-114" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> val_loader:</span>
-<span id="cb7-115"><a href="#cb7-115" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-116"><a href="#cb7-116" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb7-117"><a href="#cb7-117" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.inference_mode():</span>
-<span id="cb7-118"><a href="#cb7-118" aria-hidden="true" tabindex="-1"></a>                logits <span class="op">=</span> model(x)</span>
-<span id="cb7-119"><a href="#cb7-119" aria-hidden="true" tabindex="-1"></a>                preds <span class="op">=</span> logits.argmax(dim<span class="op">=</span><span class="dv">1</span>)</span>
-<span id="cb7-120"><a href="#cb7-120" aria-hidden="true" tabindex="-1"></a>            loss_metric.update(loss_fn(logits, y), weight<span class="op">=</span>x.size(<span class="dv">0</span>))</span>
-<span id="cb7-121"><a href="#cb7-121" aria-hidden="true" tabindex="-1"></a>            acc_metric.update(preds, y)</span>
-<span id="cb7-122"><a href="#cb7-122" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_metric.compute().item(), acc_metric.compute().item()</span>
-<span id="cb7-123"><a href="#cb7-123" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-124"><a href="#cb7-124" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> fit(optimizer, trainable, max_epochs, ckpt_path, patience<span class="op">=</span><span class="dv">4</span>):</span>
-<span id="cb7-125"><a href="#cb7-125" aria-hidden="true" tabindex="-1"></a>        scheduler <span class="op">=</span> make_scheduler(optimizer, max_epochs)</span>
-<span id="cb7-126"><a href="#cb7-126" aria-hidden="true" tabindex="-1"></a>        history <span class="op">=</span> {<span class="st">"train_loss"</span>: [], <span class="st">"val_loss"</span>: [], <span class="st">"val_acc"</span>: []}</span>
-<span id="cb7-127"><a href="#cb7-127" aria-hidden="true" tabindex="-1"></a>        best_acc, wait <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
-<span id="cb7-128"><a href="#cb7-128" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> epoch <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">1</span>, max_epochs <span class="op">+</span> <span class="dv">1</span>):</span>
-<span id="cb7-129"><a href="#cb7-129" aria-hidden="true" tabindex="-1"></a>            t0 <span class="op">=</span> time.perf_counter()</span>
-<span id="cb7-130"><a href="#cb7-130" aria-hidden="true" tabindex="-1"></a>            train_loss <span class="op">=</span> train_epoch(optimizer, scheduler, trainable)</span>
-<span id="cb7-131"><a href="#cb7-131" aria-hidden="true" tabindex="-1"></a>            val_loss, val_acc <span class="op">=</span> evaluate()</span>
-<span id="cb7-132"><a href="#cb7-132" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"train_loss"</span>].append(train_loss)</span>
-<span id="cb7-133"><a href="#cb7-133" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"val_loss"</span>].append(val_loss)</span>
-<span id="cb7-134"><a href="#cb7-134" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"val_acc"</span>].append(val_acc)</span>
-<span id="cb7-135"><a href="#cb7-135" aria-hidden="true" tabindex="-1"></a>            marker <span class="op">=</span> <span class="st">""</span></span>
-<span id="cb7-136"><a href="#cb7-136" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> val_acc <span class="op">&gt;</span> best_acc:</span>
-<span id="cb7-137"><a href="#cb7-137" aria-hidden="true" tabindex="-1"></a>                best_acc, wait <span class="op">=</span> val_acc, <span class="dv">0</span></span>
-<span id="cb7-138"><a href="#cb7-138" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
-<span id="cb7-139"><a href="#cb7-139" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
-<span id="cb7-140"><a href="#cb7-140" aria-hidden="true" tabindex="-1"></a>                    ckpt_path,</span>
-<span id="cb7-141"><a href="#cb7-141" aria-hidden="true" tabindex="-1"></a>                )</span>
-<span id="cb7-142"><a href="#cb7-142" aria-hidden="true" tabindex="-1"></a>                marker <span class="op">=</span> <span class="st">" *"</span></span>
-<span id="cb7-143"><a href="#cb7-143" aria-hidden="true" tabindex="-1"></a>            <span class="cf">else</span>:</span>
-<span id="cb7-144"><a href="#cb7-144" aria-hidden="true" tabindex="-1"></a>                wait <span class="op">+=</span> <span class="dv">1</span></span>
-<span id="cb7-145"><a href="#cb7-145" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
-<span id="cb7-146"><a href="#cb7-146" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
-<span id="cb7-147"><a href="#cb7-147" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  </span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span></span>
-<span id="cb7-148"><a href="#cb7-148" aria-hidden="true" tabindex="-1"></a>            )</span>
-<span id="cb7-149"><a href="#cb7-149" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
-<span id="cb7-150"><a href="#cb7-150" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>)</span>
-<span id="cb7-151"><a href="#cb7-151" aria-hidden="true" tabindex="-1"></a>                <span class="cf">break</span></span>
-<span id="cb7-152"><a href="#cb7-152" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> history</span>
-<span id="cb7-153"><a href="#cb7-153" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-154"><a href="#cb7-154" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> peak_memory():</span>
-<span id="cb7-155"><a href="#cb7-155" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="ss">f"</span><span class="sc">{</span>torch<span class="sc">.</span>cuda<span class="sc">.</span>max_memory_allocated() <span class="op">/</span> <span class="dv">2</span><span class="op">**</span><span class="dv">20</span><span class="sc">:.0f}</span><span class="ss"> MiB"</span></span>
-<span id="cb7-156"><a href="#cb7-156" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-157"><a href="#cb7-157" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- phase 1: train the head only ----------------------------------------</span></span>
-<span id="cb7-158"><a href="#cb7-158" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
-<span id="cb7-159"><a href="#cb7-159" aria-hidden="true" tabindex="-1"></a>        p.requires_grad_(<span class="va">False</span>)  <span class="co"># freeze everything</span></span>
-<span id="cb7-160"><a href="#cb7-160" aria-hidden="true" tabindex="-1"></a>    model.fc.weight.requires_grad_(<span class="va">True</span>)  <span class="co"># ... then unfreeze the new head</span></span>
-<span id="cb7-161"><a href="#cb7-161" aria-hidden="true" tabindex="-1"></a>    model.fc.bias.requires_grad_(<span class="va">True</span>)</span>
-<span id="cb7-162"><a href="#cb7-162" aria-hidden="true" tabindex="-1"></a>    trainable <span class="op">=</span> [p <span class="cf">for</span> p <span class="kw">in</span> model.parameters() <span class="cf">if</span> p.requires_grad]</span>
-<span id="cb7-163"><a href="#cb7-163" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(trainable, lr<span class="op">=</span><span class="fl">1e-3</span>, weight_decay<span class="op">=</span><span class="fl">0.01</span>)</span>
-<span id="cb7-164"><a href="#cb7-164" aria-hidden="true" tabindex="-1"></a>    freeze_bn <span class="op">=</span> <span class="va">True</span></span>
-<span id="cb7-165"><a href="#cb7-165" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">Phase 1: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> trainable)<span class="sc">:,}</span><span class="ss"> trainable parameters"</span>)</span>
-<span id="cb7-166"><a href="#cb7-166" aria-hidden="true" tabindex="-1"></a>    history_fe <span class="op">=</span> fit(optimizer, trainable, <span class="dv">6</span>, root <span class="op">/</span> <span class="st">"best_fe.pt"</span>)</span>
-<span id="cb7-167"><a href="#cb7-167" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span>:</span>
-<span id="cb7-168"><a href="#cb7-168" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Peak GPU memory: </span><span class="sc">{</span>peak_memory()<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-169"><a href="#cb7-169" aria-hidden="true" tabindex="-1"></a>        torch.cuda.reset_peak_memory_stats()</span>
-<span id="cb7-170"><a href="#cb7-170" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-171"><a href="#cb7-171" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- phase 2: fine-tune everything ----------------------------------------</span></span>
-<span id="cb7-172"><a href="#cb7-172" aria-hidden="true" tabindex="-1"></a>    model.load_state_dict(</span>
-<span id="cb7-173"><a href="#cb7-173" aria-hidden="true" tabindex="-1"></a>        torch.load(root <span class="op">/</span> <span class="st">"best_fe.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>, map_location<span class="op">=</span><span class="st">"cpu"</span>)[<span class="st">"model"</span>]</span>
-<span id="cb7-174"><a href="#cb7-174" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-175"><a href="#cb7-175" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
-<span id="cb7-176"><a href="#cb7-176" aria-hidden="true" tabindex="-1"></a>        p.requires_grad_(<span class="va">True</span>)</span>
-<span id="cb7-177"><a href="#cb7-177" aria-hidden="true" tabindex="-1"></a>    freeze_bn <span class="op">=</span> <span class="va">False</span>  <span class="co"># the whole network, normalization included, adapts now</span></span>
-<span id="cb7-178"><a href="#cb7-178" aria-hidden="true" tabindex="-1"></a>    backbone <span class="op">=</span> [p <span class="cf">for</span> n, p <span class="kw">in</span> model.named_parameters() <span class="cf">if</span> <span class="kw">not</span> n.startswith(<span class="st">"fc"</span>)]</span>
-<span id="cb7-179"><a href="#cb7-179" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(</span>
-<span id="cb7-180"><a href="#cb7-180" aria-hidden="true" tabindex="-1"></a>        [</span>
-<span id="cb7-181"><a href="#cb7-181" aria-hidden="true" tabindex="-1"></a>            {<span class="st">"params"</span>: backbone, <span class="st">"lr"</span>: <span class="fl">1e-4</span>},  <span class="co"># the pretrained features move gently</span></span>
-<span id="cb7-182"><a href="#cb7-182" aria-hidden="true" tabindex="-1"></a>            {<span class="st">"params"</span>: model.fc.parameters(), <span class="st">"lr"</span>: <span class="fl">1e-3</span>},</span>
-<span id="cb7-183"><a href="#cb7-183" aria-hidden="true" tabindex="-1"></a>        ],</span>
-<span id="cb7-184"><a href="#cb7-184" aria-hidden="true" tabindex="-1"></a>        weight_decay<span class="op">=</span><span class="fl">0.01</span>,</span>
-<span id="cb7-185"><a href="#cb7-185" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-186"><a href="#cb7-186" aria-hidden="true" tabindex="-1"></a>    trainable <span class="op">=</span> [p <span class="cf">for</span> p <span class="kw">in</span> model.parameters() <span class="cf">if</span> p.requires_grad]  <span class="co"># now all of them</span></span>
-<span id="cb7-187"><a href="#cb7-187" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">Phase 2: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> trainable)<span class="sc">:,}</span><span class="ss"> trainable parameters"</span>)</span>
-<span id="cb7-188"><a href="#cb7-188" aria-hidden="true" tabindex="-1"></a>    history_ft <span class="op">=</span> fit(optimizer, trainable, <span class="dv">5</span>, root <span class="op">/</span> <span class="st">"best_ft.pt"</span>)</span>
-<span id="cb7-189"><a href="#cb7-189" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span>:</span>
-<span id="cb7-190"><a href="#cb7-190" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Peak GPU memory: </span><span class="sc">{</span>peak_memory()<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb7-191"><a href="#cb7-191" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-192"><a href="#cb7-192" aria-hidden="true" tabindex="-1"></a>    torch.save(</span>
-<span id="cb7-193"><a href="#cb7-193" aria-hidden="true" tabindex="-1"></a>        {<span class="st">"phase 1"</span>: history_fe, <span class="st">"phase 2"</span>: history_ft}, root <span class="op">/</span> <span class="st">"history_transfer.pt"</span></span>
-<span id="cb7-194"><a href="#cb7-194" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb7-195"><a href="#cb7-195" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-196"><a href="#cb7-196" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-197"><a href="#cb7-197" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
-<span id="cb7-198"><a href="#cb7-198" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb8"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> math  <span class="co"># for the cosine schedule</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> time  <span class="co"># to time epochs</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torch <span class="im">import</span> nn</span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torch.utils.data <span class="im">import</span> DataLoader, Subset</span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchmetrics <span class="im">import</span> MeanMetric</span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchmetrics.classification <span class="im">import</span> MulticlassAccuracy</span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.datasets <span class="im">import</span> EuroSAT</span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.models <span class="im">import</span> ResNet18_Weights, resnet18</span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> torchvision.transforms <span class="im">import</span> v2 <span class="im">as</span> T</span>
+<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> main():</span>
+<span id="cb8-16"><a href="#cb8-16" aria-hidden="true" tabindex="-1"></a>    device <span class="op">=</span> (</span>
+<span id="cb8-17"><a href="#cb8-17" aria-hidden="true" tabindex="-1"></a>        torch.accelerator.current_accelerator()</span>
+<span id="cb8-18"><a href="#cb8-18" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> torch.accelerator.is_available()</span>
+<span id="cb8-19"><a href="#cb8-19" aria-hidden="true" tabindex="-1"></a>        <span class="cf">else</span> torch.device(<span class="st">"cpu"</span>)</span>
+<span id="cb8-20"><a href="#cb8-20" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-21"><a href="#cb8-21" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Torch version: </span><span class="sc">{</span>torch<span class="sc">.</span>__version__<span class="sc">}</span><span class="ch">\n</span><span class="ss">Device: </span><span class="sc">{</span>device<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb8-22"><a href="#cb8-22" aria-hidden="true" tabindex="-1"></a>    torch.manual_seed(<span class="dv">42</span>)</span>
+<span id="cb8-23"><a href="#cb8-23" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-24"><a href="#cb8-24" aria-hidden="true" tabindex="-1"></a>    root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span>
+<span id="cb8-25"><a href="#cb8-25" aria-hidden="true" tabindex="-1"></a>    IMAGENET_MEAN, IMAGENET_STD <span class="op">=</span> [<span class="fl">0.485</span>, <span class="fl">0.456</span>, <span class="fl">0.406</span>], [<span class="fl">0.229</span>, <span class="fl">0.224</span>, <span class="fl">0.225</span>]</span>
+<span id="cb8-26"><a href="#cb8-26" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-27"><a href="#cb8-27" aria-hidden="true" tabindex="-1"></a>    train_tf <span class="op">=</span> T.Compose(</span>
+<span id="cb8-28"><a href="#cb8-28" aria-hidden="true" tabindex="-1"></a>        [</span>
+<span id="cb8-29"><a href="#cb8-29" aria-hidden="true" tabindex="-1"></a>            T.RandomHorizontalFlip(),</span>
+<span id="cb8-30"><a href="#cb8-30" aria-hidden="true" tabindex="-1"></a>            T.RandomVerticalFlip(),</span>
+<span id="cb8-31"><a href="#cb8-31" aria-hidden="true" tabindex="-1"></a>            T.RandomRotation(<span class="dv">90</span>),</span>
+<span id="cb8-32"><a href="#cb8-32" aria-hidden="true" tabindex="-1"></a>            T.ToImage(),</span>
+<span id="cb8-33"><a href="#cb8-33" aria-hidden="true" tabindex="-1"></a>            T.ToDtype(torch.float32, scale<span class="op">=</span><span class="va">True</span>),</span>
+<span id="cb8-34"><a href="#cb8-34" aria-hidden="true" tabindex="-1"></a>            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),</span>
+<span id="cb8-35"><a href="#cb8-35" aria-hidden="true" tabindex="-1"></a>        ]</span>
+<span id="cb8-36"><a href="#cb8-36" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-37"><a href="#cb8-37" aria-hidden="true" tabindex="-1"></a>    val_tf <span class="op">=</span> T.Compose(</span>
+<span id="cb8-38"><a href="#cb8-38" aria-hidden="true" tabindex="-1"></a>        [</span>
+<span id="cb8-39"><a href="#cb8-39" aria-hidden="true" tabindex="-1"></a>            T.ToImage(),</span>
+<span id="cb8-40"><a href="#cb8-40" aria-hidden="true" tabindex="-1"></a>            T.ToDtype(torch.float32, scale<span class="op">=</span><span class="va">True</span>),</span>
+<span id="cb8-41"><a href="#cb8-41" aria-hidden="true" tabindex="-1"></a>            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),</span>
+<span id="cb8-42"><a href="#cb8-42" aria-hidden="true" tabindex="-1"></a>        ]</span>
+<span id="cb8-43"><a href="#cb8-43" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-44"><a href="#cb8-44" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-45"><a href="#cb8-45" aria-hidden="true" tabindex="-1"></a>    idx <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"split.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb8-46"><a href="#cb8-46" aria-hidden="true" tabindex="-1"></a>    train <span class="op">=</span> Subset(EuroSAT(root<span class="op">=</span>root, transform<span class="op">=</span>train_tf), idx[<span class="st">"train"</span>])</span>
+<span id="cb8-47"><a href="#cb8-47" aria-hidden="true" tabindex="-1"></a>    val <span class="op">=</span> Subset(EuroSAT(root<span class="op">=</span>root, transform<span class="op">=</span>val_tf), idx[<span class="st">"val"</span>])</span>
+<span id="cb8-48"><a href="#cb8-48" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-49"><a href="#cb8-49" aria-hidden="true" tabindex="-1"></a>    loader_kwargs <span class="op">=</span> {</span>
+<span id="cb8-50"><a href="#cb8-50" aria-hidden="true" tabindex="-1"></a>        <span class="st">"batch_size"</span>: <span class="dv">64</span>,</span>
+<span id="cb8-51"><a href="#cb8-51" aria-hidden="true" tabindex="-1"></a>        <span class="st">"num_workers"</span>: <span class="dv">3</span>,</span>
+<span id="cb8-52"><a href="#cb8-52" aria-hidden="true" tabindex="-1"></a>        <span class="st">"persistent_workers"</span>: <span class="va">True</span>,</span>
+<span id="cb8-53"><a href="#cb8-53" aria-hidden="true" tabindex="-1"></a>        <span class="st">"pin_memory"</span>: <span class="va">True</span>,</span>
+<span id="cb8-54"><a href="#cb8-54" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb8-55"><a href="#cb8-55" aria-hidden="true" tabindex="-1"></a>    train_loader <span class="op">=</span> DataLoader(</span>
+<span id="cb8-56"><a href="#cb8-56" aria-hidden="true" tabindex="-1"></a>        train,</span>
+<span id="cb8-57"><a href="#cb8-57" aria-hidden="true" tabindex="-1"></a>        shuffle<span class="op">=</span><span class="va">True</span>,</span>
+<span id="cb8-58"><a href="#cb8-58" aria-hidden="true" tabindex="-1"></a>        generator<span class="op">=</span>torch.Generator().manual_seed(<span class="dv">42</span>),</span>
+<span id="cb8-59"><a href="#cb8-59" aria-hidden="true" tabindex="-1"></a>        <span class="op">**</span>loader_kwargs,</span>
+<span id="cb8-60"><a href="#cb8-60" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-61"><a href="#cb8-61" aria-hidden="true" tabindex="-1"></a>    val_loader <span class="op">=</span> DataLoader(val, <span class="op">**</span>loader_kwargs)</span>
+<span id="cb8-62"><a href="#cb8-62" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Train batches: </span><span class="sc">{</span><span class="bu">len</span>(train_loader)<span class="sc">}</span><span class="ch">\n</span><span class="ss">Val batches: </span><span class="sc">{</span><span class="bu">len</span>(val_loader)<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb8-63"><a href="#cb8-63" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-64"><a href="#cb8-64" aria-hidden="true" tabindex="-1"></a>    weights <span class="op">=</span> ResNet18_Weights.IMAGENET1K_V1  <span class="co"># the original ImageNet recipe</span></span>
+<span id="cb8-65"><a href="#cb8-65" aria-hidden="true" tabindex="-1"></a>    model <span class="op">=</span> resnet18(weights<span class="op">=</span>weights).to(device)</span>
+<span id="cb8-66"><a href="#cb8-66" aria-hidden="true" tabindex="-1"></a>    model.fc <span class="op">=</span> nn.Linear(<span class="dv">512</span>, <span class="dv">10</span>).to(device)  <span class="co"># new head scoring our 10 classes</span></span>
+<span id="cb8-67"><a href="#cb8-67" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Parameters: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> model.parameters())<span class="sc">:,}</span><span class="ss">"</span>)</span>
+<span id="cb8-68"><a href="#cb8-68" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-69"><a href="#cb8-69" aria-hidden="true" tabindex="-1"></a>    loss_fn <span class="op">=</span> nn.CrossEntropyLoss()</span>
+<span id="cb8-70"><a href="#cb8-70" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-71"><a href="#cb8-71" aria-hidden="true" tabindex="-1"></a>    <span class="co"># bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it</span></span>
+<span id="cb8-72"><a href="#cb8-72" aria-hidden="true" tabindex="-1"></a>    <span class="co"># runs in emulation and can be slower than plain fp32, hence the gate</span></span>
+<span id="cb8-73"><a href="#cb8-73" aria-hidden="true" tabindex="-1"></a>    use_bf16 <span class="op">=</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span> <span class="kw">and</span> torch.cuda.get_device_capability()[<span class="dv">0</span>] <span class="op">&gt;=</span> <span class="dv">8</span></span>
+<span id="cb8-74"><a href="#cb8-74" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Use of mixed precision: </span><span class="sc">{</span>use_bf16<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb8-75"><a href="#cb8-75" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-76"><a href="#cb8-76" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> make_scheduler(optimizer, max_epochs):</span>
+<span id="cb8-77"><a href="#cb8-77" aria-hidden="true" tabindex="-1"></a>        <span class="co">"""Warmup (1 epoch) + cosine decay over the epochs of one phase."""</span></span>
+<span id="cb8-78"><a href="#cb8-78" aria-hidden="true" tabindex="-1"></a>        warmup <span class="op">=</span> <span class="bu">len</span>(train_loader)</span>
+<span id="cb8-79"><a href="#cb8-79" aria-hidden="true" tabindex="-1"></a>        total_steps <span class="op">=</span> max_epochs <span class="op">*</span> <span class="bu">len</span>(train_loader)</span>
+<span id="cb8-80"><a href="#cb8-80" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-81"><a href="#cb8-81" aria-hidden="true" tabindex="-1"></a>        <span class="kw">def</span> lr_lambda(step):</span>
+<span id="cb8-82"><a href="#cb8-82" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> step <span class="op">&lt;</span> warmup:</span>
+<span id="cb8-83"><a href="#cb8-83" aria-hidden="true" tabindex="-1"></a>                <span class="cf">return</span> (step <span class="op">+</span> <span class="dv">1</span>) <span class="op">/</span> warmup  <span class="co"># linear ramp from ~0 to 1</span></span>
+<span id="cb8-84"><a href="#cb8-84" aria-hidden="true" tabindex="-1"></a>            progress <span class="op">=</span> (step <span class="op">-</span> warmup) <span class="op">/</span> (total_steps <span class="op">-</span> warmup)</span>
+<span id="cb8-85"><a href="#cb8-85" aria-hidden="true" tabindex="-1"></a>            <span class="cf">return</span> <span class="fl">0.5</span> <span class="op">*</span> (<span class="fl">1.0</span> <span class="op">+</span> math.cos(math.pi <span class="op">*</span> progress))  <span class="co"># cosine down to ~0</span></span>
+<span id="cb8-86"><a href="#cb8-86" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-87"><a href="#cb8-87" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)</span>
+<span id="cb8-88"><a href="#cb8-88" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-89"><a href="#cb8-89" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> train_epoch(optimizer, scheduler, trainable):</span>
+<span id="cb8-90"><a href="#cb8-90" aria-hidden="true" tabindex="-1"></a>        model.train()</span>
+<span id="cb8-91"><a href="#cb8-91" aria-hidden="true" tabindex="-1"></a>        <span class="cf">if</span> freeze_bn:  <span class="co"># phase 1: the pretrained normalization stays put too</span></span>
+<span id="cb8-92"><a href="#cb8-92" aria-hidden="true" tabindex="-1"></a>            <span class="cf">for</span> m <span class="kw">in</span> model.modules():</span>
+<span id="cb8-93"><a href="#cb8-93" aria-hidden="true" tabindex="-1"></a>                <span class="cf">if</span> <span class="bu">isinstance</span>(m, nn.BatchNorm2d):</span>
+<span id="cb8-94"><a href="#cb8-94" aria-hidden="true" tabindex="-1"></a>                    m.<span class="bu">eval</span>()</span>
+<span id="cb8-95"><a href="#cb8-95" aria-hidden="true" tabindex="-1"></a>        loss_metric <span class="op">=</span> MeanMetric().to(device)</span>
+<span id="cb8-96"><a href="#cb8-96" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> train_loader:</span>
+<span id="cb8-97"><a href="#cb8-97" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb8-98"><a href="#cb8-98" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb8-99"><a href="#cb8-99" aria-hidden="true" tabindex="-1"></a>            optimizer.zero_grad()</span>
+<span id="cb8-100"><a href="#cb8-100" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.autocast(</span>
+<span id="cb8-101"><a href="#cb8-101" aria-hidden="true" tabindex="-1"></a>                device_type<span class="op">=</span>device.<span class="bu">type</span>, dtype<span class="op">=</span>torch.bfloat16, enabled<span class="op">=</span>use_bf16</span>
+<span id="cb8-102"><a href="#cb8-102" aria-hidden="true" tabindex="-1"></a>            ):</span>
+<span id="cb8-103"><a href="#cb8-103" aria-hidden="true" tabindex="-1"></a>                loss <span class="op">=</span> loss_fn(model(x), y)</span>
+<span id="cb8-104"><a href="#cb8-104" aria-hidden="true" tabindex="-1"></a>            loss.backward()</span>
+<span id="cb8-105"><a href="#cb8-105" aria-hidden="true" tabindex="-1"></a>            nn.utils.clip_grad_norm_(trainable, <span class="fl">1.0</span>)</span>
+<span id="cb8-106"><a href="#cb8-106" aria-hidden="true" tabindex="-1"></a>            optimizer.step()</span>
+<span id="cb8-107"><a href="#cb8-107" aria-hidden="true" tabindex="-1"></a>            scheduler.step()  <span class="co"># the schedule advances every batch</span></span>
+<span id="cb8-108"><a href="#cb8-108" aria-hidden="true" tabindex="-1"></a>            loss_metric.update(loss.detach(), weight<span class="op">=</span>x.size(<span class="dv">0</span>))</span>
+<span id="cb8-109"><a href="#cb8-109" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_metric.compute().item()</span>
+<span id="cb8-110"><a href="#cb8-110" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-111"><a href="#cb8-111" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> evaluate():</span>
+<span id="cb8-112"><a href="#cb8-112" aria-hidden="true" tabindex="-1"></a>        model.<span class="bu">eval</span>()</span>
+<span id="cb8-113"><a href="#cb8-113" aria-hidden="true" tabindex="-1"></a>        loss_metric <span class="op">=</span> MeanMetric().to(device)</span>
+<span id="cb8-114"><a href="#cb8-114" aria-hidden="true" tabindex="-1"></a>        acc_metric <span class="op">=</span> MulticlassAccuracy(num_classes<span class="op">=</span><span class="dv">10</span>).to(device)</span>
+<span id="cb8-115"><a href="#cb8-115" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> x, y <span class="kw">in</span> val_loader:</span>
+<span id="cb8-116"><a href="#cb8-116" aria-hidden="true" tabindex="-1"></a>            x <span class="op">=</span> x.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb8-117"><a href="#cb8-117" aria-hidden="true" tabindex="-1"></a>            y <span class="op">=</span> y.to(device, non_blocking<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb8-118"><a href="#cb8-118" aria-hidden="true" tabindex="-1"></a>            <span class="cf">with</span> torch.inference_mode():</span>
+<span id="cb8-119"><a href="#cb8-119" aria-hidden="true" tabindex="-1"></a>                logits <span class="op">=</span> model(x)</span>
+<span id="cb8-120"><a href="#cb8-120" aria-hidden="true" tabindex="-1"></a>                preds <span class="op">=</span> logits.argmax(dim<span class="op">=</span><span class="dv">1</span>)</span>
+<span id="cb8-121"><a href="#cb8-121" aria-hidden="true" tabindex="-1"></a>            loss_metric.update(loss_fn(logits, y), weight<span class="op">=</span>x.size(<span class="dv">0</span>))</span>
+<span id="cb8-122"><a href="#cb8-122" aria-hidden="true" tabindex="-1"></a>            acc_metric.update(preds, y)</span>
+<span id="cb8-123"><a href="#cb8-123" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> loss_metric.compute().item(), acc_metric.compute().item()</span>
+<span id="cb8-124"><a href="#cb8-124" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-125"><a href="#cb8-125" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> fit(optimizer, trainable, max_epochs, ckpt_path, patience<span class="op">=</span><span class="dv">4</span>):</span>
+<span id="cb8-126"><a href="#cb8-126" aria-hidden="true" tabindex="-1"></a>        scheduler <span class="op">=</span> make_scheduler(optimizer, max_epochs)</span>
+<span id="cb8-127"><a href="#cb8-127" aria-hidden="true" tabindex="-1"></a>        history <span class="op">=</span> {<span class="st">"train_loss"</span>: [], <span class="st">"val_loss"</span>: [], <span class="st">"val_acc"</span>: []}</span>
+<span id="cb8-128"><a href="#cb8-128" aria-hidden="true" tabindex="-1"></a>        best_acc, wait <span class="op">=</span> <span class="fl">0.0</span>, <span class="dv">0</span></span>
+<span id="cb8-129"><a href="#cb8-129" aria-hidden="true" tabindex="-1"></a>        <span class="cf">for</span> epoch <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">1</span>, max_epochs <span class="op">+</span> <span class="dv">1</span>):</span>
+<span id="cb8-130"><a href="#cb8-130" aria-hidden="true" tabindex="-1"></a>            t0 <span class="op">=</span> time.perf_counter()</span>
+<span id="cb8-131"><a href="#cb8-131" aria-hidden="true" tabindex="-1"></a>            train_loss <span class="op">=</span> train_epoch(optimizer, scheduler, trainable)</span>
+<span id="cb8-132"><a href="#cb8-132" aria-hidden="true" tabindex="-1"></a>            val_loss, val_acc <span class="op">=</span> evaluate()</span>
+<span id="cb8-133"><a href="#cb8-133" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"train_loss"</span>].append(train_loss)</span>
+<span id="cb8-134"><a href="#cb8-134" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"val_loss"</span>].append(val_loss)</span>
+<span id="cb8-135"><a href="#cb8-135" aria-hidden="true" tabindex="-1"></a>            history[<span class="st">"val_acc"</span>].append(val_acc)</span>
+<span id="cb8-136"><a href="#cb8-136" aria-hidden="true" tabindex="-1"></a>            marker <span class="op">=</span> <span class="st">""</span></span>
+<span id="cb8-137"><a href="#cb8-137" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> val_acc <span class="op">&gt;</span> best_acc:</span>
+<span id="cb8-138"><a href="#cb8-138" aria-hidden="true" tabindex="-1"></a>                best_acc, wait <span class="op">=</span> val_acc, <span class="dv">0</span></span>
+<span id="cb8-139"><a href="#cb8-139" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
+<span id="cb8-140"><a href="#cb8-140" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
+<span id="cb8-141"><a href="#cb8-141" aria-hidden="true" tabindex="-1"></a>                    ckpt_path,</span>
+<span id="cb8-142"><a href="#cb8-142" aria-hidden="true" tabindex="-1"></a>                )</span>
+<span id="cb8-143"><a href="#cb8-143" aria-hidden="true" tabindex="-1"></a>                marker <span class="op">=</span> <span class="st">" *"</span></span>
+<span id="cb8-144"><a href="#cb8-144" aria-hidden="true" tabindex="-1"></a>            <span class="cf">else</span>:</span>
+<span id="cb8-145"><a href="#cb8-145" aria-hidden="true" tabindex="-1"></a>                wait <span class="op">+=</span> <span class="dv">1</span></span>
+<span id="cb8-146"><a href="#cb8-146" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
+<span id="cb8-147"><a href="#cb8-147" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
+<span id="cb8-148"><a href="#cb8-148" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  </span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span></span>
+<span id="cb8-149"><a href="#cb8-149" aria-hidden="true" tabindex="-1"></a>            )</span>
+<span id="cb8-150"><a href="#cb8-150" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
+<span id="cb8-151"><a href="#cb8-151" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>)</span>
+<span id="cb8-152"><a href="#cb8-152" aria-hidden="true" tabindex="-1"></a>                <span class="cf">break</span></span>
+<span id="cb8-153"><a href="#cb8-153" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> history</span>
+<span id="cb8-154"><a href="#cb8-154" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-155"><a href="#cb8-155" aria-hidden="true" tabindex="-1"></a>    <span class="kw">def</span> peak_memory():</span>
+<span id="cb8-156"><a href="#cb8-156" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> <span class="ss">f"</span><span class="sc">{</span>torch<span class="sc">.</span>cuda<span class="sc">.</span>max_memory_allocated() <span class="op">/</span> <span class="dv">2</span><span class="op">**</span><span class="dv">20</span><span class="sc">:.0f}</span><span class="ss"> MiB"</span></span>
+<span id="cb8-157"><a href="#cb8-157" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-158"><a href="#cb8-158" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- phase 1: train the head only ----------------------------------------</span></span>
+<span id="cb8-159"><a href="#cb8-159" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
+<span id="cb8-160"><a href="#cb8-160" aria-hidden="true" tabindex="-1"></a>        p.requires_grad_(<span class="va">False</span>)  <span class="co"># freeze everything</span></span>
+<span id="cb8-161"><a href="#cb8-161" aria-hidden="true" tabindex="-1"></a>    model.fc.weight.requires_grad_(<span class="va">True</span>)  <span class="co"># ... then unfreeze the new head</span></span>
+<span id="cb8-162"><a href="#cb8-162" aria-hidden="true" tabindex="-1"></a>    model.fc.bias.requires_grad_(<span class="va">True</span>)</span>
+<span id="cb8-163"><a href="#cb8-163" aria-hidden="true" tabindex="-1"></a>    trainable <span class="op">=</span> [p <span class="cf">for</span> p <span class="kw">in</span> model.parameters() <span class="cf">if</span> p.requires_grad]</span>
+<span id="cb8-164"><a href="#cb8-164" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(trainable, lr<span class="op">=</span><span class="fl">1e-3</span>, weight_decay<span class="op">=</span><span class="fl">0.01</span>)</span>
+<span id="cb8-165"><a href="#cb8-165" aria-hidden="true" tabindex="-1"></a>    freeze_bn <span class="op">=</span> <span class="va">True</span></span>
+<span id="cb8-166"><a href="#cb8-166" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">Phase 1: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> trainable)<span class="sc">:,}</span><span class="ss"> trainable parameters"</span>)</span>
+<span id="cb8-167"><a href="#cb8-167" aria-hidden="true" tabindex="-1"></a>    history_fe <span class="op">=</span> fit(optimizer, trainable, <span class="dv">6</span>, root <span class="op">/</span> <span class="st">"best_fe.pt"</span>)</span>
+<span id="cb8-168"><a href="#cb8-168" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span>:</span>
+<span id="cb8-169"><a href="#cb8-169" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Peak GPU memory: </span><span class="sc">{</span>peak_memory()<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb8-170"><a href="#cb8-170" aria-hidden="true" tabindex="-1"></a>        torch.cuda.reset_peak_memory_stats()</span>
+<span id="cb8-171"><a href="#cb8-171" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-172"><a href="#cb8-172" aria-hidden="true" tabindex="-1"></a>    <span class="co"># --- phase 2: fine-tune everything ----------------------------------------</span></span>
+<span id="cb8-173"><a href="#cb8-173" aria-hidden="true" tabindex="-1"></a>    model.load_state_dict(</span>
+<span id="cb8-174"><a href="#cb8-174" aria-hidden="true" tabindex="-1"></a>        torch.load(root <span class="op">/</span> <span class="st">"best_fe.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>, map_location<span class="op">=</span><span class="st">"cpu"</span>)[<span class="st">"model"</span>]</span>
+<span id="cb8-175"><a href="#cb8-175" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-176"><a href="#cb8-176" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> p <span class="kw">in</span> model.parameters():</span>
+<span id="cb8-177"><a href="#cb8-177" aria-hidden="true" tabindex="-1"></a>        p.requires_grad_(<span class="va">True</span>)</span>
+<span id="cb8-178"><a href="#cb8-178" aria-hidden="true" tabindex="-1"></a>    freeze_bn <span class="op">=</span> <span class="va">False</span>  <span class="co"># the whole network, normalization included, adapts now</span></span>
+<span id="cb8-179"><a href="#cb8-179" aria-hidden="true" tabindex="-1"></a>    backbone <span class="op">=</span> [p <span class="cf">for</span> n, p <span class="kw">in</span> model.named_parameters() <span class="cf">if</span> <span class="kw">not</span> n.startswith(<span class="st">"fc"</span>)]</span>
+<span id="cb8-180"><a href="#cb8-180" aria-hidden="true" tabindex="-1"></a>    optimizer <span class="op">=</span> torch.optim.AdamW(</span>
+<span id="cb8-181"><a href="#cb8-181" aria-hidden="true" tabindex="-1"></a>        [</span>
+<span id="cb8-182"><a href="#cb8-182" aria-hidden="true" tabindex="-1"></a>            {<span class="st">"params"</span>: backbone, <span class="st">"lr"</span>: <span class="fl">1e-4</span>},  <span class="co"># the pretrained features move gently</span></span>
+<span id="cb8-183"><a href="#cb8-183" aria-hidden="true" tabindex="-1"></a>            {<span class="st">"params"</span>: model.fc.parameters(), <span class="st">"lr"</span>: <span class="fl">1e-3</span>},</span>
+<span id="cb8-184"><a href="#cb8-184" aria-hidden="true" tabindex="-1"></a>        ],</span>
+<span id="cb8-185"><a href="#cb8-185" aria-hidden="true" tabindex="-1"></a>        weight_decay<span class="op">=</span><span class="fl">0.01</span>,</span>
+<span id="cb8-186"><a href="#cb8-186" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-187"><a href="#cb8-187" aria-hidden="true" tabindex="-1"></a>    trainable <span class="op">=</span> [p <span class="cf">for</span> p <span class="kw">in</span> model.parameters() <span class="cf">if</span> p.requires_grad]  <span class="co"># now all of them</span></span>
+<span id="cb8-188"><a href="#cb8-188" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"</span><span class="ch">\n</span><span class="ss">Phase 2: </span><span class="sc">{</span><span class="bu">sum</span>(p.numel() <span class="cf">for</span> p <span class="kw">in</span> trainable)<span class="sc">:,}</span><span class="ss"> trainable parameters"</span>)</span>
+<span id="cb8-189"><a href="#cb8-189" aria-hidden="true" tabindex="-1"></a>    history_ft <span class="op">=</span> fit(optimizer, trainable, <span class="dv">5</span>, root <span class="op">/</span> <span class="st">"best_ft.pt"</span>)</span>
+<span id="cb8-190"><a href="#cb8-190" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> device.<span class="bu">type</span> <span class="op">==</span> <span class="st">"cuda"</span>:</span>
+<span id="cb8-191"><a href="#cb8-191" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(<span class="ss">f"Peak GPU memory: </span><span class="sc">{</span>peak_memory()<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb8-192"><a href="#cb8-192" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-193"><a href="#cb8-193" aria-hidden="true" tabindex="-1"></a>    torch.save(</span>
+<span id="cb8-194"><a href="#cb8-194" aria-hidden="true" tabindex="-1"></a>        {<span class="st">"phase 1"</span>: history_fe, <span class="st">"phase 2"</span>: history_ft}, root <span class="op">/</span> <span class="st">"history_transfer.pt"</span></span>
+<span id="cb8-195"><a href="#cb8-195" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb8-196"><a href="#cb8-196" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-197"><a href="#cb8-197" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-198"><a href="#cb8-198" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
+<span id="cb8-199"><a href="#cb8-199" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 </div>
 </div>
@@ -881,17 +883,17 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <li><code>make_scheduler()</code> returns a fresh warmup + cosine schedule for each phase: <code>LambdaLR</code> holds a reference to the optimizer, so each phase’s new optimizer gets its own.</li>
 <li><code>train_epoch()</code> takes the optimizer, the scheduler, and the trainable parameters of the phase as arguments. When <code>freeze_bn</code> is set, it also keeps the batch normalization layers in evaluation mode.</li>
 <li><code>fit()</code> runs the epochs of a phase with early stopping, saves the best weights to the path it receives, and returns the history of the phase. Both histories end up in <span class="codelike">history_transfer.pt</span> for the learning curves.</li>
-<li><code>peak_memory()</code> returns the high-water mark of the GPU memory (<a href="../../ai/pt2/pt2_speed.html#the-memory-side">the memory side of the previous section</a>), measured since the start of the phase.</li>
+<li><code>peak_memory()</code> returns the high-water mark of the GPU memory (<a href="../../ai/pt2/pt2_train_optim.html#the-memory-side">the memory side of the previous section</a>), measured since the start of the phase.</li>
 </ul>
 <section id="running-the-script" class="level3">
 <h3 class="anchored" data-anchor-id="running-the-script">Running the script</h3>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb8"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">srun</span> <span class="at">--mem</span><span class="op">=</span>10000 <span class="at">--gpus-per-node</span><span class="op">=</span>1 <span class="at">--cpus-per-task</span><span class="op">=</span>3 python finetune.py</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb9"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">srun</span> <span class="at">--mem</span><span class="op">=</span>10000 <span class="at">--gpus-per-node</span><span class="op">=</span>1 <span class="at">--cpus-per-task</span><span class="op">=</span>3 python finetune.py</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="info">
 <p>Fine-tuning takes about 3 minutes and only 2 persons could run this at a time since we only have 2 GPU nodes on this cluster. In addition, the script saves its 2 checkpoints and its history file to our shared root folder. If 2 people run it in parallel, there could be conflicts writing to the same files. It might thus be best if you watch me run the script. You can try running it after the course.</p>
 </div>
 <div class="note">
 <p>We ask for 1 GPU and 3 CPUs because that’s all our GPU nodes have.</p>
-<p>Remember that in the production cluster and for long jobs, <a href="../../ai/pt2/pt2_parallel_loading.html#running-the-script">you would write a bash script and launch a batch job with <code>sbatch</code></a>.</p>
+<p>Remember that in the production cluster and for long jobs, <a href="../../ai/pt2/pt2_load_optim.html#running-the-script">you would write a bash script and launch a batch job with <code>sbatch</code></a>.</p>
 </div>
 </section>
 <section id="results" class="level3">
@@ -905,20 +907,20 @@ Parameters: 11,181,642
 Use of mixed precision: True
 
 Phase 1: 5,130 trainable parameters
-epoch  1  train 1.168  val 0.702  acc 77.5%  18.7 s *
-epoch  2  train 0.498  val 0.550  acc 81.8%  13.2 s *
-epoch  3  train 0.432  val 0.499  acc 82.3%  13.2 s *
-epoch  4  train 0.411  val 0.476  acc 83.2%  12.8 s *
-epoch  5  train 0.395  val 0.475  acc 83.5%  13.5 s *
-epoch  6  train 0.387  val 0.473  acc 83.4%  13.6 s
+epoch  1  train 1.168  val 0.702  acc 77.5%  18.5 s *
+epoch  2  train 0.494  val 0.555  acc 81.1%  13.6 s *
+epoch  3  train 0.439  val 0.496  acc 83.1%  12.3 s *
+epoch  4  train 0.416  val 0.467  acc 84.1%  12.5 s *
+epoch  5  train 0.394  val 0.462  acc 84.1%  13.0 s
+epoch  6  train 0.393  val 0.463  acc 84.2%  13.1 s *
 Peak GPU memory: 146 MiB
 
 Phase 2: 11,181,642 trainable parameters
-epoch  1  train 0.685  val 0.348  acc 89.5%  14.3 s *
-epoch  2  train 0.291  val 0.209  acc 93.5%  14.1 s *
-epoch  3  train 0.182  val 0.148  acc 95.5%  15.0 s *
-epoch  4  train 0.135  val 0.116  acc 95.7%  14.9 s *
-epoch  5  train 0.106  val 0.104  acc 96.2%  13.5 s *
+epoch  1  train 0.681  val 0.352  acc 88.2%  14.2 s *
+epoch  2  train 0.286  val 0.182  acc 93.6%  14.4 s *
+epoch  3  train 0.184  val 0.127  acc 95.9%  13.0 s *
+epoch  4  train 0.128  val 0.100  acc 96.6%  12.4 s *
+epoch  5  train 0.110  val 0.096  acc 96.6%  12.6 s
 Peak GPU memory: 300 MiB</code></pre>
 <p>Adapting the data path and the loader arguments to my hardware as usual, this is what I got on my laptop:</p>
 <pre><code>Torch version: 2.13.0+cu130
@@ -929,24 +931,24 @@ Parameters: 11,181,642
 Use of mixed precision: False
 
 Phase 1: 5,130 trainable parameters
-epoch  1  train 1.169  val 0.694  acc 78.0%   7.4 s *
-epoch  2  train 0.498  val 0.558  acc 81.4%   4.7 s *
-epoch  3  train 0.436  val 0.498  acc 83.1%   5.3 s *
-epoch  4  train 0.413  val 0.485  acc 83.6%   6.1 s *
-epoch  5  train 0.396  val 0.468  acc 84.0%   4.6 s *
-epoch  6  train 0.387  val 0.465  acc 84.0%   4.7 s *
+epoch  1  train 1.169  val 0.694  acc 78.0%   6.5 s *
+epoch  2  train 0.496  val 0.560  acc 80.6%   3.5 s *
+epoch  3  train 0.429  val 0.520  acc 82.1%   3.5 s *
+epoch  4  train 0.413  val 0.496  acc 83.0%   3.5 s *
+epoch  5  train 0.396  val 0.471  acc 83.9%   3.5 s *
+epoch  6  train 0.384  val 0.470  acc 84.1%   3.5 s *
 Peak GPU memory: 111 MiB
 
 Phase 2: 11,181,642 trainable parameters
-epoch  1  train 0.691  val 0.393  acc 86.1%  11.4 s *
-epoch  2  train 0.286  val 0.201  acc 93.2%  11.3 s *
-epoch  3  train 0.186  val 0.132  acc 95.2%  11.3 s *
-epoch  4  train 0.138  val 0.116  acc 95.3%  11.3 s *
-epoch  5  train 0.109  val 0.106  acc 96.3%  11.3 s *
+epoch  1  train 0.686  val 0.362  acc 88.3%  10.4 s *
+epoch  2  train 0.279  val 0.161  acc 94.3%  10.4 s *
+epoch  3  train 0.192  val 0.120  acc 95.8%  10.4 s *
+epoch  4  train 0.133  val 0.101  acc 96.6%  10.4 s *
+epoch  5  train 0.114  val 0.097  acc 96.6%  10.4 s *
 Peak GPU memory: 330 MiB</code></pre>
 <ul>
-<li>Phase 1 reaches 83.5% on the training cluster and 84.0% on my laptop: past the from-scratch baseline, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase’s job.</li>
-<li>Phase 2 brings the validation accuracy to 96.2% on the training cluster and 96.3% on my laptop. The gains come in small steps: this is refinement, not a jump. On my laptop, each epoch now takes more than twice as long as in phase 1 since backward runs through the whole network. On the training cluster, the epochs last about as long in both phases (13 to 15 s): the data pipeline still sets the pace.</li>
+<li>Phase 1 reaches 84.2% on the training cluster and 84.1% on my laptop: past the from-scratch baseline, with only the 5,130 values of the head ever trained. The head had a real mapping to learn (features to 10 scores), but the ceiling is set by the frozen features themselves: they were tuned to 224-pixel photographs, and we are feeding them 64-pixel satellite patches. Lifting that ceiling is the next phase’s job.</li>
+<li>Phase 2 brings the validation accuracy to 96.6% on the training cluster and on my laptop. The gains come in small steps: this is refinement, not a jump. On my laptop, each epoch now takes three times as long as in phase 1 since backward runs through the whole network. On the training cluster, the epochs last about as long in both phases (12.5 to 14.4 s): the data pipeline still sets the pace.</li>
 <li>The peak GPU memory goes from 146 MiB in phase 1 (no gradients and no activations kept for the frozen backbone) to 300 MiB in phase 2, on the training cluster. For 11.2 million parameters, this is a long way from the 12 GiB of the GPU: the batch size is not what limits us here.</li>
 </ul>
 </section>
@@ -959,39 +961,39 @@ Peak GPU memory: 330 MiB</code></pre>
 </div>
 <div class="notenoit">
 <p>If you don’t want to switch back to JupyterHub, you can save the plot to file instead with <code>fig.savefig('finetuning_curves.png')</code> and then <a href="../../bash/intro_transfer.html">transfer it to your machine</a> with (from a terminal <em>on your machine</em>):</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb11"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="fu">scp</span> <span class="op">&lt;</span>username<span class="op">&gt;</span>@<span class="op">&lt;</span>hostname<span class="op">&gt;</span>:/remote/path/file /local/path</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb12"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="fu">scp</span> <span class="op">&lt;</span>username<span class="op">&gt;</span>@<span class="op">&lt;</span>hostname<span class="op">&gt;</span>:/remote/path/file /local/path</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="example">
 <p>Example:</p>
 </div>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb12"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="fu">scp</span> userxx@xxx.xxx.xxx:pytorch_course/finetuning_curves.png .</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb13"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="fu">scp</span> userxx@xxx.xxx.xxx:pytorch_course/finetuning_curves.png .</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
-<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> matplotlib.pyplot <span class="im">as</span> plt</span>
-<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
-<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="72b85f53" class="cell" data-execution_count="2">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>history <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"history_transfer.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>n1 <span class="op">=</span> <span class="bu">len</span>(history[<span class="st">"phase 1"</span>][<span class="st">"val_acc"</span>])  <span class="co"># epochs of phase 1</span></span>
-<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>fig, (ax1, ax2) <span class="op">=</span> plt.subplots(<span class="dv">1</span>, <span class="dv">2</span>, figsize<span class="op">=</span>(<span class="fl">10.5</span>, <span class="fl">3.5</span>))</span>
-<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> phase, start <span class="kw">in</span> ((<span class="st">"phase 1"</span>, <span class="dv">1</span>), (<span class="st">"phase 2"</span>, n1 <span class="op">+</span> <span class="dv">1</span>)):</span>
-<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>    h <span class="op">=</span> history[phase]</span>
-<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>    epochs <span class="op">=</span> <span class="bu">range</span>(start, start <span class="op">+</span> <span class="bu">len</span>(h[<span class="st">"val_acc"</span>]))</span>
-<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a>    ax1.plot(epochs, h[<span class="st">"train_loss"</span>], <span class="st">"--"</span>, label<span class="op">=</span><span class="ss">f"train, </span><span class="sc">{</span>phase<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a>    ax1.plot(epochs, h[<span class="st">"val_loss"</span>], label<span class="op">=</span><span class="ss">f"validation, </span><span class="sc">{</span>phase<span class="sc">}</span><span class="ss">"</span>)</span>
-<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a>    ax2.plot(epochs, h[<span class="st">"val_acc"</span>], <span class="st">"o-"</span>, label<span class="op">=</span>phase)</span>
-<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> ax <span class="kw">in</span> (ax1, ax2):</span>
-<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a>    ax.axvline(n1 <span class="op">+</span> <span class="fl">0.5</span>, color<span class="op">=</span><span class="st">"grey"</span>, linewidth<span class="op">=</span><span class="fl">0.8</span>)  <span class="co"># phase 2 starts here</span></span>
-<span id="cb14-13"><a href="#cb14-13" aria-hidden="true" tabindex="-1"></a>ax2.axhline(<span class="fl">0.809</span>, color<span class="op">=</span><span class="st">"grey"</span>, linewidth<span class="op">=</span><span class="fl">0.8</span>, linestyle<span class="op">=</span><span class="st">":"</span>)  <span class="co"># from-scratch CNN</span></span>
-<span id="cb14-14"><a href="#cb14-14" aria-hidden="true" tabindex="-1"></a>ax1.set_xlabel(<span class="st">"epoch"</span>)</span>
-<span id="cb14-15"><a href="#cb14-15" aria-hidden="true" tabindex="-1"></a>ax1.set_ylabel(<span class="st">"cross-entropy loss"</span>)</span>
-<span id="cb14-16"><a href="#cb14-16" aria-hidden="true" tabindex="-1"></a>ax1.set_ylim(<span class="dv">0</span>, <span class="dv">1</span>)</span>
-<span id="cb14-17"><a href="#cb14-17" aria-hidden="true" tabindex="-1"></a>ax1.legend(fontsize<span class="op">=</span><span class="dv">8</span>)</span>
-<span id="cb14-18"><a href="#cb14-18" aria-hidden="true" tabindex="-1"></a>ax2.set_xlabel(<span class="st">"epoch"</span>)</span>
-<span id="cb14-19"><a href="#cb14-19" aria-hidden="true" tabindex="-1"></a>ax2.set_ylabel(<span class="st">"validation accuracy"</span>)</span>
-<span id="cb14-20"><a href="#cb14-20" aria-hidden="true" tabindex="-1"></a>ax2.legend(fontsize<span class="op">=</span><span class="dv">8</span>, loc<span class="op">=</span><span class="st">"lower right"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb14"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> pathlib <span class="im">import</span> Path</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> matplotlib.pyplot <span class="im">as</span> plt</span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>root <span class="op">=</span> Path(<span class="st">"/project/def-sponsor00/data"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div id="60d78e72" class="cell" data-execution_count="3">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb15"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a>history <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"history_transfer.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>n1 <span class="op">=</span> <span class="bu">len</span>(history[<span class="st">"phase 1"</span>][<span class="st">"val_acc"</span>])  <span class="co"># epochs of phase 1</span></span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>fig, (ax1, ax2) <span class="op">=</span> plt.subplots(<span class="dv">1</span>, <span class="dv">2</span>, figsize<span class="op">=</span>(<span class="fl">10.5</span>, <span class="fl">3.5</span>))</span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> phase, start <span class="kw">in</span> ((<span class="st">"phase 1"</span>, <span class="dv">1</span>), (<span class="st">"phase 2"</span>, n1 <span class="op">+</span> <span class="dv">1</span>)):</span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>    h <span class="op">=</span> history[phase]</span>
+<span id="cb15-7"><a href="#cb15-7" aria-hidden="true" tabindex="-1"></a>    epochs <span class="op">=</span> <span class="bu">range</span>(start, start <span class="op">+</span> <span class="bu">len</span>(h[<span class="st">"val_acc"</span>]))</span>
+<span id="cb15-8"><a href="#cb15-8" aria-hidden="true" tabindex="-1"></a>    ax1.plot(epochs, h[<span class="st">"train_loss"</span>], <span class="st">"--"</span>, label<span class="op">=</span><span class="ss">f"train, </span><span class="sc">{</span>phase<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb15-9"><a href="#cb15-9" aria-hidden="true" tabindex="-1"></a>    ax1.plot(epochs, h[<span class="st">"val_loss"</span>], label<span class="op">=</span><span class="ss">f"validation, </span><span class="sc">{</span>phase<span class="sc">}</span><span class="ss">"</span>)</span>
+<span id="cb15-10"><a href="#cb15-10" aria-hidden="true" tabindex="-1"></a>    ax2.plot(epochs, h[<span class="st">"val_acc"</span>], <span class="st">"o-"</span>, label<span class="op">=</span>phase)</span>
+<span id="cb15-11"><a href="#cb15-11" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> ax <span class="kw">in</span> (ax1, ax2):</span>
+<span id="cb15-12"><a href="#cb15-12" aria-hidden="true" tabindex="-1"></a>    ax.axvline(n1 <span class="op">+</span> <span class="fl">0.5</span>, color<span class="op">=</span><span class="st">"grey"</span>, linewidth<span class="op">=</span><span class="fl">0.8</span>)  <span class="co"># phase 2 starts here</span></span>
+<span id="cb15-13"><a href="#cb15-13" aria-hidden="true" tabindex="-1"></a>ax2.axhline(<span class="fl">0.809</span>, color<span class="op">=</span><span class="st">"grey"</span>, linewidth<span class="op">=</span><span class="fl">0.8</span>, linestyle<span class="op">=</span><span class="st">":"</span>)  <span class="co"># from-scratch CNN</span></span>
+<span id="cb15-14"><a href="#cb15-14" aria-hidden="true" tabindex="-1"></a>ax1.set_xlabel(<span class="st">"epoch"</span>)</span>
+<span id="cb15-15"><a href="#cb15-15" aria-hidden="true" tabindex="-1"></a>ax1.set_ylabel(<span class="st">"cross-entropy loss"</span>)</span>
+<span id="cb15-16"><a href="#cb15-16" aria-hidden="true" tabindex="-1"></a>ax1.set_ylim(<span class="dv">0</span>, <span class="dv">1</span>)</span>
+<span id="cb15-17"><a href="#cb15-17" aria-hidden="true" tabindex="-1"></a>ax1.legend(fontsize<span class="op">=</span><span class="dv">8</span>)</span>
+<span id="cb15-18"><a href="#cb15-18" aria-hidden="true" tabindex="-1"></a>ax2.set_xlabel(<span class="st">"epoch"</span>)</span>
+<span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a>ax2.set_ylabel(<span class="st">"validation accuracy"</span>)</span>
+<span id="cb15-20"><a href="#cb15-20" aria-hidden="true" tabindex="-1"></a>ax2.legend(fontsize<span class="op">=</span><span class="dv">8</span>, loc<span class="op">=</span><span class="st">"lower right"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-display">
 <div>
 <figure class="figure">
@@ -1019,7 +1021,7 @@ Peak GPU memory: 330 MiB</code></pre>
 <section id="timm-the-wider-catalog" class="level2">
 <h2 class="anchored" data-anchor-id="timm-the-wider-catalog">timm: the wider catalog</h2>
 <p>Torchvision carries the classics; <a href="https://github.com/huggingface/pytorch-image-models">timm</a> is the catalog: over a thousand model architectures, offered with about 1,800 sets of trained weights in the version we use, all behind one interface. For ResNet-18 alone, <code>timm.list_models("resnet18*", pretrained=True)</code> returns 9 entries (<code>resnet18.a1_in1k</code>, <code>resnet18.gluon_in1k</code>, <code>resnet18d.ra2_in1k</code>, …): each suffix is a training recipe, in the same spirit as torchvision’s weights enums. Creating a model for our task is one line:</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb15"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a>model <span class="op">=</span> timm.create_model(<span class="st">"resnet18.a1_in1k"</span>, pretrained<span class="op">=</span><span class="va">True</span>, num_classes<span class="op">=</span><span class="dv">10</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb16"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a>model <span class="op">=</span> timm.create_model(<span class="st">"resnet18.a1_in1k"</span>, pretrained<span class="op">=</span><span class="va">True</span>, num_classes<span class="op">=</span><span class="dv">10</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <ul>
 <li><code>num_classes=10</code> swaps the head automatically.</li>
 <li>The recipe’s preprocessing (input size, interpolation, mean and std) is available through <code>timm.data.resolve_model_data_config(model)</code> and <code>timm.data.create_transform</code>, so you can match it exactly when you want to.</li>
@@ -1611,7 +1613,7 @@ Peak GPU memory: 330 MiB</code></pre>
   </script>
 <nav class="page-navigation" aria-label="Page">
   <div class="nav-page nav-page-previous">
-      <a href="../../ai/pt2/pt2_speed.html" class="pagination-link" aria-label="Faster training">
+      <a href="../../ai/pt2/pt2_train_optim.html" class="pagination-link" aria-label="Faster training">
         <i class="bi bi-arrow-left-short"></i> <span class="nav-page-text">Faster training</span>
       </a>          
   </div>

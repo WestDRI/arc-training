@@ -471,8 +471,8 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_parallel_loading.html" class="sidebar-item-text sidebar-link">
- <span class="menu-text">Loading data in parallel</span></a>
+  <a href="../../ai/pt2/pt2_load_optim.html" class="sidebar-item-text sidebar-link">
+ <span class="menu-text">Data loading optimizations</span></a>
   </div>
 </li>
           <li class="sidebar-item">
@@ -483,7 +483,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_speed.html" class="sidebar-item-text sidebar-link">
+  <a href="../../ai/pt2/pt2_train_optim.html" class="sidebar-item-text sidebar-link">
  <span class="menu-text">Faster training</span></a>
   </div>
 </li>
@@ -897,11 +897,55 @@ DatasetDict({
 </section>
 <section id="torchvision-vs-hf-datasets" class="level2">
 <h2 class="anchored" data-anchor-id="torchvision-vs-hf-datasets">Torchvision vs HF datasets</h2>
-<p>While both are equally convenient, there are key differences in design philosophies, file formats, and caching architectures between Torchvision and Hugging Face datasets that can lead to massive differences in disk usage and speed.</p>
-<p>For our dataset, the Torchvision files take up ~90 MiB of storage, while the Hugging Face files take up ~770 MiB.</p>
-<p>But this difference in storage comes with an efficiency trade-off: Torchvision datasets are designed to save bandwidth and storage for standard vision benchmarks, whereas Hugging Face datasets are engineered for high-performance data processing, random access, and zero-copy memory mapping.</p>
-<p><strong>Torchvision</strong> downloads datasets in their native, highly compressed distribution formats such as <code>.tar</code>, <code>.zip</code>, <code>.gz</code>, or raw PNG/JPEG images. PyTorch reads these archives directly or extracts them minimally.</p>
-<p><strong>Hugging Face</strong> converts and caches datasets into <strong>Apache Arrow</strong> files. Arrow is an in-memory columnar format optimized for blazing-fast data retrieval, filtering, and machine learning pipelines. This layout sacrifices storage space to maximize read speed and minimize CPU overhead during training. Additionally, the memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory: instead of loading a 50 GB dataset into your physical RAM (which would crash your computer), your script reads it straight from disk as if it were in memory. For this to work efficiently without massive CPU stuttering, the data on disk must be structured in a predictable, aligned layout rather than being tightly squeezed inside a compressed archive that requires sequential decompression.</p>
+<p>Both datasets are equally convenient, but they do not store the images the same way, and this has consequences for disk usage and, on some filesystems, for speed.</p>
+<p>For our dataset, the Torchvision files take up ~90 MiB of storage, while the Hugging Face files take up ~350 MiB, and each new version of the <code>map()</code> function adds a 100 MiB cache file.</p>
+<p><strong>Torchvision</strong> keeps a dataset in its distribution format. For EuroSAT, it downloads a zip file and extracts it into 27,000 JPG files (mean size of 3.3 KB).</p>
+<p><strong>Hugging Face</strong> converts and caches datasets into <a href="https://arrow.apache.org/">Apache Arrow</a> files: one memory-mapped file per split. This copy is larger because it stores the images as lossless PNG from the original GeoTIFFs (mean size of 6.5 KB, so twice the size of the JPG ones). The memory-mapping done by Apache Arrow allows your operating system to map the dataset on disk directly into virtual memory. For very large datasets, this can be crucial: instead of loading 50 GB of data into your physical RAM for instance (which would crash your computer), your script reads it straight from disk as if it were in memory.</p>
+<p>In both layouts, the images stay compressed: each one is decoded on the CPU every time it is read. What the Arrow layout removes is the file access since the data is read from a single file instead of one file being opened per image. How much this is worth depends on the storage type:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 37%">
+<col style="width: 22%">
+<col style="width: 40%">
+</colgroup>
+<thead>
+<tr class="header">
+<th style="text-align: left;"></th>
+<th style="text-align: left;">Laptop (local disk)</th>
+<th style="text-align: left;">Training cluster (shared filesystem)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Open one JPG file</td>
+<td style="text-align: left;">5 µs</td>
+<td style="text-align: left;">280 µs</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Read one item from the Arrow file</td>
+<td style="text-align: left;">65 µs</td>
+<td style="text-align: left;">65 µs</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Decode one JPG image</td>
+<td style="text-align: left;">130 µs</td>
+<td style="text-align: left;">140 µs</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Decode one PNG image</td>
+<td style="text-align: left;">225 µs</td>
+<td style="text-align: left;">220 µs</td>
+</tr>
+</tbody>
+</table>
+<p>On a local disk, opening files costs almost nothing and the JPG copy is the faster one: with the training transforms of <a href="../../ai/pt2/pt2_augmentation.html">the preprocessing section</a>, loading one image takes about 1.0 ms through Torchvision against 1.2 ms through the Arrow cache. On the shared filesystem of our training cluster, opening files is the expensive part and the order reverses: 1.3 ms for Torchvision against 1.0 ms for HF (via proper benchmarking, I measured it at 24% less CPU per image).</p>
+<p><strong>This shows the importance of benchmarking on small amounts of data on the hardware you will use at scale.</strong></p>
+<p>Now, does the lossless PNG format of Hugging Face improve training?</p>
+<p>I tested that too and, with this dataset, it doesn’t: the Hugging Face copy is actually not a higher-definition one: the images are the same JPG-compressed ones (the 8 × 8 blocks of JPG compression are visible in it). The difference is that images are 8 to 10 levels darker in each channel. This means that there is no extra information for a model to learn from. With the small CNN of this course, the validation accuracy was the same within the seed-to-seed variation: 80.9% against 80.4% on average over 5 seeds, with a variation of about 1 point.</p>
+<div class="note">
+<p>Note that the tone difference does matter when a model meets the other copy: a model trained on one set and evaluated on the other shows a loss of 4 to 9 points. Make sure to evaluate a model on the dataset version it was trained on for accurate measurements.</p>
+</div>
+<p>For this course, we will stick to the Torchvision dataset, but as a home exercise, you could use the HF one, either with its own split or by recreating the 80/20 split that we used.</p>
 </section>
 <section id="custom-dataset" class="level2">
 <h2 class="anchored" data-anchor-id="custom-dataset">Custom Dataset</h2>

@@ -452,8 +452,8 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_parallel_loading.html" class="sidebar-item-text sidebar-link">
- <span class="menu-text">Loading data in parallel</span></a>
+  <a href="../../ai/pt2/pt2_load_optim.html" class="sidebar-item-text sidebar-link">
+ <span class="menu-text">Data loading optimizations</span></a>
   </div>
 </li>
           <li class="sidebar-item">
@@ -464,7 +464,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
-  <a href="../../ai/pt2/pt2_speed.html" class="sidebar-item-text sidebar-link">
+  <a href="../../ai/pt2/pt2_train_optim.html" class="sidebar-item-text sidebar-link">
  <span class="menu-text">Faster training</span></a>
   </div>
 </li>
@@ -581,12 +581,12 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="co"># inside the epoch loop:</span></span>
 <span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>mlflow.log_metric(<span class="st">"val_acc"</span>, val_acc, step<span class="op">=</span>epoch)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<p>The payoff is comparability: every run’s parameters and curves side by side, filtered and searchable, instead of scrollback. Our <a href="../../ai/pt/pt_hpc.html">notes on running TensorBoard as a cluster job</a> predate this; the tracker we teach today is MLflow.</p>
+<p>The payoff is comparability: every run’s parameters and curves side by side, filtered and searchable.</p>
 </section>
 <section id="safetensors" class="level2">
 <h2 class="anchored" data-anchor-id="safetensors">Safetensors</h2>
-<p><code>torch.save</code> serializes with pickle, and pickle loads can execute code: never open a checkpoint from a source you do not trust (<a href="../../ai/pt2/pt2_model.html#the-best-checkpoint">we kept <code>weights_only=True</code> on every <code>torch.load</code></a> for that reason). <a href="https://github.com/huggingface/safetensors">Safetensors</a> is the safe, fast alternative the ecosystem has settled on: a format that can only hold named tensors (plus metadata you choose), and therefore cannot carry code. It is the default on the Hugging Face Hub.</p>
-<p>Converting our fine-tuned model takes a few lines (serialization is a CPU affair: no accelerator needed):</p>
+<p><code>torch.save</code> serializes with <a href="https://docs.python.org/3/library/pickle.html">pickle</a>, and pickle loads can execute code: never open a checkpoint from a source you do not trust (<a href="../../ai/pt2/pt2_model.html#the-best-checkpoint">we kept <code>weights_only=True</code> on every <code>torch.load</code></a> for that reason). <a href="https://github.com/huggingface/safetensors">Safetensors</a> is the safe, fast alternative the ecosystem has settled on: a format that can only hold named tensors (plus metadata you choose), and therefore cannot carry code. It is the default on the Hugging Face Hub.</p>
+<p>Converting our fine-tuned model takes a few lines (serialization is a CPU affair, so no accelerator needed):</p>
 <div class="callout callout-style-default callout-note no-icon callout-titled">
 <div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-1-contents" aria-controls="callout-1" aria-expanded="false" aria-label="Toggle callout">
 <div class="callout-icon-container">
@@ -636,8 +636,8 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 </div>
 <ul>
 <li><code>map_location="cpu"</code>: the file was saved on a GPU. This loads its tensors on the CPU whatever the machine, and the script thus runs on a node without a GPU.</li>
-<li><code>.contiguous().cpu()</code> because safetensors writes raw memory: tensor data must be contiguous and on the CPU.</li>
-<li><code>metadata</code> is your space for provenance: validation score, epoch, git commit, anything that helps future-you. The values must be strings.</li>
+<li><code>.contiguous().cpu()</code>: because safetensors writes raw memory, tensor data must be contiguous and on the CPU.</li>
+<li><code>metadata</code>: your space for provenance (validation score, epoch, git commit, anything that helps future-you). The values must be strings.</li>
 <li><code>load_file()</code> brings everything back. <code>safe_open()</code> reads the metadata, or single tensors, without loading the whole file: handy for very large models.</li>
 </ul>
 <p>Run it on a CPU node of the training cluster:</p>
@@ -657,17 +657,16 @@ Shape of one tensor, without loading it: [10, 512]</code></pre>
 Round trip intact: True
 Metadata: {'val_acc': '0.963', 'epoch': '5'}
 Shape of one tensor, without loading it: [10, 512]</code></pre>
-<p>The weights made the round trip intact, and the metadata travelled along: here, the validation accuracy and the epoch of the best checkpoint. The accuracy differs slightly between the 2 machines because each fine-tuned its own model.</p>
+<p>The weights made the round trip intact, and the metadata (here, the validation accuracy and the epoch of the best checkpoint) travelled along. The accuracy differs slightly between the 2 machines because each fine-tuned its own model.</p>
 </section>
 </section>
 <section id="a-reproducibility-checklist" class="level2">
 <h2 class="anchored" data-anchor-id="a-reproducibility-checklist">A reproducibility checklist</h2>
-<p>Roughly in order of how often each one actually saves people:</p>
 <ol type="1">
 <li><p><strong>The seed</strong>: set it (<a href="../../ai/pt2/pt2_intro.html">we did, on every page</a>), and know its limits: cuDNN picks nondeterministic kernels, and a different GPU gives different floating-point sums. <code>torch.use_deterministic_algorithms(True)</code> exists, costs performance, and still does not span hardware. What is achievable is a reproducible <em>protocol</em>: same code, data, versions, seed, same trajectory up to noise.</p></li>
-<li><p><strong>The environment</strong>: on your machine, the <code>uv.lock</code> file pins every version (ours lives beside this page’s source) and <code>uv sync</code> rebuilds the environment exactly. We cover this in our webinar on <a href="../../tools/wb_uv_content.html">uv</a>. On the clusters, where the environment is a virtual environment built with <code>pip</code>, keep the list of the installed versions in a file:</p>
+<li><p><strong>The environment</strong>: on your machine, if you use uv, the <code>uv.lock</code> file pins every version (so put it under version control) and <code>uv sync</code> rebuilds the environment exactly. On the clusters, where the environment is a virtual environment built with <code>pip</code>, keep the list of the installed versions in a file:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb6"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> <span class="at">-m</span> pip freeze <span class="op">&gt;</span> requirements.txt</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<p>Record the hardware too: <code>torch.version.cuda</code>, the GPU model. It belongs in any report.</p></li>
+<p>Record the CUDA version (<code>torch.version.cuda</code>) and the GPU model. They belong in any report.</p></li>
 <li><p><strong>The data</strong>: our split is in <code>split.pt</code>, but which images were in it depends on the seed and the torch version that drew it. For data that evolves, <a href="../../tools/wb_dvc.html">version it like code</a>.</p></li>
 <li><p><strong>The code</strong>: put the git commit hash in the checkpoint (or its metadata, as above). One line:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>commit <span class="op">=</span> subprocess.check_output(</span>
@@ -678,32 +677,27 @@ Shape of one tensor, without loading it: [10, 512]</code></pre>
 <section id="sharing" class="level2">
 <h2 class="anchored" data-anchor-id="sharing">Sharing</h2>
 <p>Sharing a trained model is more than uploading weights. The community format is the <a href="https://huggingface.co/docs/hub/model-cards">model card</a>: what the model is, what it was trained on, <a href="../../ai/pt2/pt2_evaluation.html">how well it does on which data</a>, what it should and should not be used for, and under which licence. Datasets get the equivalent dataset card.</p>
-<p>Licences deserve the last word because they are the part that bites:</p>
+<p>Finally, licences:</p>
 <ul>
 <li>EuroSAT is distributed under MIT: permissive, commercial use allowed. Not everything is.</li>
-<li>Pretrained weights keep their own licence, independent of the code: some of the backbones you will meet in <a href="../../ai/pt2/pt2_transfer.html">timm</a> are research-only, some forbid commercial use, and a model you fine-tune from them inherits the restriction.</li>
+<li>Pretrained weights keep their own licence, independent of the code: some of the backbones in <a href="../../ai/pt2/pt2_transfer.html">timm</a> are research-only, some forbid commercial use, and a model you fine-tune from them inherits the restriction.</li>
 </ul>
 <p>Before you publish a fine-tune, the checklist is: your data’s licence allows it, the base model’s licence allows it, and the card says both.</p>
 <div class="exo">
 <div class="yourturn">
 <p>Your turn:</p>
 </div>
-<p>Convert the from-scratch baseline (<span class="codelike">best.pt</span>) to safetensors with metadata that includes the hash of the current git commit, then verify the round trip.</p>
+<p>Convert the from-scratch baseline (<span class="codelike">best.pt</span>) to safetensors with some metadata of your choice, then verify the round trip.</p>
 <ul>
 <li>First hint: the checkpoint stores the whole <code>state["model"]</code> dict; metadata values must be strings.</li>
-<li>Second hint: <code>git rev-parse HEAD</code> prints the hash of the current commit (when run inside a git repository).</li>
 </ul>
-<!-- import subprocess  # to read the git commit hash -->
-<!-- commit = subprocess.check_output( -->
-<!--     ["git", "rev-parse", "--short", "HEAD"], text=True -->
-<!-- ).strip() -->
 <!-- save_file( -->
 <!--     {k: v.contiguous().cpu() for k, v in state["model"].items()}, -->
 <!--     root / "best.safetensors", -->
-<!--     metadata={"val_acc": f"{state['val_acc']:.3f}", "commit": commit}, -->
+<!--     metadata={"val_acc": f"{state['val_acc']:.3f}"}, -->
 <!-- ) -->
 <!-- The file is about the same size as the .pt checkpoint, loads with load_file, -->
-<!-- and safe_open reports the val_acc and the commit in the metadata. -->
+<!-- and safe_open reports the val_acc and any other metadata. -->
 </div>
 
 
