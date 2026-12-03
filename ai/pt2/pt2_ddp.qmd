@@ -430,7 +430,7 @@ srun --nodes=2 --ntasks-per-node=1 --gpus-per-node=1 --cpus-per-task=3 --mem=100
 
 :::{.note}
 
-This job takes both GPU nodes of the training cluster: only one of you can run it at a time. For a real training on a production cluster, [you would submit a batch job](pt2_parallel_loading.qmd#running-the-script) instead: the same options as `#SBATCH` lines, then the modules, the environment, and `srun bash ddp.sh`. For instance, for 2 nodes with 4 GPUs each:
+This job takes both GPU nodes of the training cluster: only one of you can run it at a time. For a real training on a production cluster, [you would submit a batch job](pt2_load_optim.qmd#running-the-script) instead: the same options as `#SBATCH` lines, then the modules, the environment, and `srun bash ddp.sh`. For instance, for 2 nodes with 4 GPUs each:
 
 ```{.bash filename="job_ddp.sh"}
 #!/bin/bash
@@ -485,7 +485,7 @@ torchrun ends with a burst of warnings (a `TCPStore` error followed by stack fra
 
 Three things to read in these numbers:
 
-- **The epochs are 1.8 times faster**: 6.6 s against the 12 s of [the single-GPU training](pt2_training.qmd). Before congratulating the GPUs, look for the reason: on the training cluster, [the data pipeline is the bottleneck](pt2_parallel_loading.qmd) (a batch arrives every 30 ms and the GPU step lasts 9 ms), so taking a second node mostly doubled the number of worker processes decoding images. The averaging of the gradients itself hides under the loading.
+- **The epochs are 1.8 times faster**: 6.6 s against the 12 s of [the single-GPU training](pt2_training.qmd). Before congratulating the GPUs, look for the reason: on the training cluster, [the data pipeline is the bottleneck](pt2_load_optim.qmd) (a batch arrives every 30 ms and the GPU step lasts 9 ms), so taking a second node mostly doubled the number of worker processes decoding images. The averaging of the gradients itself hides under the loading.
 - **The model is worse: 77.6% against 81%.** The effective batch doubled (128 images per update) while the learning rate stayed the same, and an epoch now makes half as many updates: 169 per rank instead of 338. The run stopped early, at epoch 13. DDP is not at fault: this is the rule [below](#what-to-expect) being broken. With 32 images per rank instead of 64, the effective batch is the one of the single-GPU run and so is the model: I then got 80.9% after 15 epochs, the accuracy of [the training section](pt2_training.qmd), in 7 s per epoch. The speedup stayed.
 - **The first epoch is slow** (31 s): it pays the usual one-time costs, plus the connection between the two nodes.
 

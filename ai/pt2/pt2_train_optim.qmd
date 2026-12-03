@@ -177,7 +177,7 @@ batch  512:  65.7 ms/step,   7794 images/s
 - From batch 128 on, doubling the batch doubles the time per step on the training cluster: the GPU is now the busy part, and the throughput stops improving at about 12,000 images/s (8,500 images/s on my laptop).
 - Our batch of 64 sits right at the turning point on the training cluster: 9.2 ms per step, of which up to 6.6 ms is overhead. Larger batches are discussed in [how to choose the batch size](pt2_dataloaders.qmd#how-to-choose-the-batch-size).
 
-Finally, compare these numbers with our epochs: 338 steps of 9.2 ms add up to 3.1 s, yet [the training loop](pt2_training.qmd) takes about 12 s per epoch on the training cluster. The rest of the time, the GPU waits for data ([the subject of an earlier section](pt2_parallel_loading.qmd)). Keep this in mind when we optimize the training step below.
+Finally, compare these numbers with our epochs: 338 steps of 9.2 ms add up to 3.1 s, yet [the training loop](pt2_training.qmd) takes about 12 s per epoch on the training cluster. The rest of the time, the GPU waits for data ([the subject of an earlier section](pt2_load_optim.qmd)). Keep this in mind when we optimize the training step below.
 
 ::::{.exo}
 
@@ -374,7 +374,7 @@ then drag the file into a trace viewer such as [Perfetto](https://ui.perfetto.de
 
 :::{.note}
 
-The profiler only sees what runs inside its context: our script holds the batch on the device to keep the profile focused on compute, so the data pipeline of the [parallel loading section](pt2_parallel_loading.qmd#data-loading-bottleneck) is invisible here. For a data-starved run, the diagnosis tools of that section (epoch times, `nvidia-smi`) come first.
+The profiler only sees what runs inside its context: our script holds the batch on the device to keep the profile focused on compute, so the data pipeline of the [parallel loading section](pt2_load_optim.qmd#data-loading-bottleneck) is invisible here. For a data-starved run, the diagnosis tools of that section (epoch times, `nvidia-smi`) come first.
 
 :::
 
@@ -641,7 +641,7 @@ Compiled:  2.3  2.3  2.3 s  (median 2.3 s/epoch)
 Three things to read in these numbers:
 
 - The first compiled pass pays a one-time compilation cost: its epoch lasted 69.7 s on the training cluster, against 10.2 s for an eager epoch (and 36 s for the very first compilation of our model on this cluster). The compiled kernels are cached on disk (under [Triton]{.codelike}'s cache directory), so later processes that compile the same graph start faster.
-- On the training cluster, compilation leaves the epoch where it was. The loader brings a batch every 30 ms or so ([10 s for 338 batches](pt2_parallel_loading.qmd)), three times longer than the step: the GPU was already waiting for data most of the time, so a shorter step only lengthens the wait. A benchmark of the step alone would have announced a gain that the real training loop never sees.
+- On the training cluster, compilation leaves the epoch where it was. The loader brings a batch every 30 ms or so ([10 s for 338 batches](pt2_load_optim.qmd)), three times longer than the step: the GPU was already waiting for data most of the time, so a shorter step only lengthens the wait. A benchmark of the step alone would have announced a gain that the real training loop never sees.
 - On my laptop, there is a slight improvement per epoch.
 
 With our CNN, the big convolutions were already well served by [cuDNN](https://developer.nvidia.com/cuda/cuda-x-libraries/cudnn) and compilation brings little to no gain depending on the hardware. Models with more Python-level overhead (e.g. transformers) do see large speedups from compilation.
@@ -793,7 +793,7 @@ The GPU of the training cluster has 12 GiB of memory. If all of it went to the l
 
 In the order that pays off the soonest:
 
-1. [**Feed the accelerator**](pt2_parallel_loading.qmd): workers, prefetching, pinned memory. No code change in the model.
+1. [**Feed the accelerator**](pt2_load_optim.qmd): workers, prefetching, pinned memory. No code change in the model.
 2. **JIT-compilation of the model**: one line, a gain that depends on the model and on how much of its time is overhead, first-call compilation cost.
 3. **Precision**: TF32 where available, bf16 autocast otherwise ([the gate of our loop](pt2_training.qmd)).
 4. **More hardware**: when one GPU is genuinely not enough, use multiple GPUs as we will see later.
