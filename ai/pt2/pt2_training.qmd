@@ -124,7 +124,7 @@ The training history gets loaded from the [history.pt]{.codelike} file [saved du
 
 :::{.notenoit}
 
-If you don't want to switch back to JupyterHub, you can save the plot to file instead with `fig.savefig('learning_curves.png')` and then [transfer it to your machine](/bash/intro_transfer.qmd) from a terminal **on your machine** with:
+If you don't want to switch back to JupyterHub, you can save the plot to file instead with `fig.savefig("learning_curves.png")` and then [transfer it to your machine](/bash/intro_transfer.qmd) from a terminal **on your machine** with:
 
 ```{.bash}
 scp <username>@<hostname>:/remote/path/file /local/path
@@ -212,18 +212,61 @@ The learning rate is the hyperparameter that most affects this run. Train for 3 
 
 ::::
 
-## The best checkpoint
+## Restoring from checkpoint
 
-During training we also saved the best model to [best.pt]{.codelike}:
+During training we saved the best model state to a file we called [best.pt]{.codelike}. We can load it back in a new session and recreate our trained model from it:
 
 ```{python}
-ckpt = torch.load(root / "best.pt", weights_only=True, map_location=torch.device('cpu'))
-print(f"Best epoch: {ckpt['epoch']} (val acc: {ckpt['val_acc']:.1%})")
-model.load_state_dict(ckpt["model"])
-val_loss, val_acc = evaluate()
-print(f"Restored model: val loss {val_loss:.3f}, acc {val_acc:.1%}")
+import torch
+from torch import nn
+
+
+class Net(nn.Module):
+    """A small CNN for 64x64 images and 10 classes."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # 3 conv blocks: each doubles the channels; the first two halve the image
+            nn.Conv2d(3, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 64 -> 32
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 32 -> 16
+            nn.Conv2d(64, 128, 3, padding=1),
+            nn.ReLU(),  # 16 -> 16
+            nn.AdaptiveAvgPool2d(1),  # one value per channel: 128 features
+            nn.Flatten(),
+            nn.Linear(128, 10),  # one score per class
+        )
+
+    def forward(self, x):
+        return self.layers(x)
+
+
+device = (
+    torch.accelerator.current_accelerator()
+    if torch.accelerator.is_available()
+    else torch.device("cpu")
+)
+
+# Initialize the model
+model = Net().to(device)
+
+# Load the checkpoint
+ckpt = torch.load(root / "best.pt", weights_only=True, map_location=torch.device("cpu"))
+print(f"Best epoch: {ckpt["epoch"]} (val acc: {ckpt["val_acc"]:.1%})")
+
+# Load the weights
+model.load_state_dict(ckpt["model_state_dict"])
 ```
 
 - `weights_only=True` keeps `torch.load` restricted to plain data: loading a checkpoint should never execute code.
-- `map_location=torch.device('cpu')` is only needed if you run this snippet on CPU (for instance on our JupyterHub).
-- Restoring the weights and re-evaluating confirms the numbers: this is the baseline model of the course, a small CNN at about 81% validation accuracy.
+- `map_location=torch.device("cpu")` is only needed if you run this snippet on CPU (for instance on our JupyterHub).
+
+## Bottom line
+
+With a small CNN trained from scratch, we land at about 81% validation accuracy. This is a mediocre result: it means that roughly one in five images is misclassified.
+
+In the following sections we will see how to train faster and how to get to much better results.
