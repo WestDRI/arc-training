@@ -161,7 +161,7 @@ def main():
             if val_acc > best_acc:
                 best_acc, best_epoch, wait = val_acc, epoch, 0
                 torch.save(
-                    {"model": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+                    {"model_state_dict": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
                     root / "best.pt",
                 )
                 marker = " *"
@@ -182,7 +182,7 @@ def main():
 
     ckpt = torch.load(root / "best.pt", weights_only=True)
     print(f"Best epoch: {ckpt['epoch']} (val acc: {ckpt['val_acc']:.1%})")
-    model.load_state_dict(ckpt["model"])
+    model.load_state_dict(ckpt["model_state_dict"])
     val_loss, val_acc = evaluate()
     print(f"Restored model: val loss {val_loss:.3f}, acc {val_acc:.1%}")
 

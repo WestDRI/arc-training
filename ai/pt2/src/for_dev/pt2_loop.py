@@ -173,7 +173,7 @@ def main():
             if val_acc > best_acc:
                 best_acc, best_epoch, wait = val_acc, epoch, 0
                 torch.save(
-                    {"model": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+                    {"model_state_dict": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
                     "data/best.pt",
                 )
                 marker = " *"
@@ -193,7 +193,7 @@ def main():
 
     # restore the best checkpoint and confirm
     ckpt = torch.load("data/best.pt", weights_only=True)
-    model.load_state_dict(ckpt["model"])
+    model.load_state_dict(ckpt["model_state_dict"])
     val_loss, val_acc = evaluate()
     print(
         f"best epoch {ckpt['epoch']}  restored: val loss {val_loss:.3f}  acc {val_acc:.1%}"

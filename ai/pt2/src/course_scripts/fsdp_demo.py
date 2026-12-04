@@ -83,7 +83,7 @@ def main():
         print(f"one sharded step OK, loss {loss.item():.3f}")
 
     # --- a distributed checkpoint: each rank writes its own shards ----------
-    state = {"model": get_model_state_dict(model)}
+    state = {"model_state_dict": get_model_state_dict(model)}
     save(state, storage_writer=FileSystemWriter("fsdp_ckpt"))
     dist.barrier()
     if is_main:
