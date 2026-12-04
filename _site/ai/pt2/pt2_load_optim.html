@@ -1118,7 +1118,7 @@ Images batch type: torch.float32
 Min, max image values: -2.12, 2.64
 First few labels: tensor([7, 2, 9, 7, 8, 1, 1, 9])</code></pre>
 <p>Augmented, normalized, shuffled batches of tensors now flow at steady state.</p>
-<p>Let’s create a <span class="codelike">train.py</span> script with <a href="../../ai/pt2/pt2_model.html">the code we developed earlier</a> modified with the new loader arguments. Additionally, we will save the training history to file so that we can plot it later.</p>
+<p>Let’s create a <span class="codelike">train.py</span> script with <a href="../../ai/pt2/pt2_model.html">the code we developed earlier</a> modified with the new loader arguments.</p>
 <div class="note">
 <p>Plotting the learning curves after training makes sense here because training is so fast. When you run training loops for hours, days, or weeks, you don’t want to wait until the end to see how things are going! In those cases, you want to use live monitoring tools such as <a href="../../ai/pt/pt_hpc.html#tensorboard-on-the-cluster">TensorBoard</a> or <a href="../../ai/mlops/wb_mlflow.html">MLflow</a>. We will talk about MLflow <a href="../../ai/pt2/pt2_tracking.html">later in this course</a>.</p>
 </div>
@@ -1298,35 +1298,37 @@ First few labels: tensor([7, 2, 9, 7, 8, 1, 1, 9])</code></pre>
 <span id="cb26-162"><a href="#cb26-162" aria-hidden="true" tabindex="-1"></a>            marker <span class="op">=</span> <span class="st">""</span></span>
 <span id="cb26-163"><a href="#cb26-163" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> val_acc <span class="op">&gt;</span> best_acc:</span>
 <span id="cb26-164"><a href="#cb26-164" aria-hidden="true" tabindex="-1"></a>                best_acc, best_epoch, wait <span class="op">=</span> val_acc, epoch, <span class="dv">0</span></span>
-<span id="cb26-165"><a href="#cb26-165" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
-<span id="cb26-166"><a href="#cb26-166" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
-<span id="cb26-167"><a href="#cb26-167" aria-hidden="true" tabindex="-1"></a>                    root <span class="op">/</span> <span class="st">"best.pt"</span>,</span>
-<span id="cb26-168"><a href="#cb26-168" aria-hidden="true" tabindex="-1"></a>                )</span>
-<span id="cb26-169"><a href="#cb26-169" aria-hidden="true" tabindex="-1"></a>                marker <span class="op">=</span> <span class="st">" *"</span></span>
-<span id="cb26-170"><a href="#cb26-170" aria-hidden="true" tabindex="-1"></a>            <span class="cf">else</span>:</span>
-<span id="cb26-171"><a href="#cb26-171" aria-hidden="true" tabindex="-1"></a>                wait <span class="op">+=</span> <span class="dv">1</span></span>
-<span id="cb26-172"><a href="#cb26-172" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
-<span id="cb26-173"><a href="#cb26-173" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
-<span id="cb26-174"><a href="#cb26-174" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  lr </span><span class="sc">{</span>scheduler<span class="sc">.</span>get_last_lr()[<span class="dv">0</span>]<span class="sc">:.2e}</span><span class="ss">  "</span></span>
-<span id="cb26-175"><a href="#cb26-175" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"</span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span></span>
-<span id="cb26-176"><a href="#cb26-176" aria-hidden="true" tabindex="-1"></a>            )</span>
-<span id="cb26-177"><a href="#cb26-177" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
-<span id="cb26-178"><a href="#cb26-178" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>)</span>
-<span id="cb26-179"><a href="#cb26-179" aria-hidden="true" tabindex="-1"></a>                <span class="cf">break</span></span>
-<span id="cb26-180"><a href="#cb26-180" aria-hidden="true" tabindex="-1"></a>        torch.save(history, root <span class="op">/</span> <span class="st">"history.pt"</span>)</span>
-<span id="cb26-181"><a href="#cb26-181" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> history, best_epoch, best_acc</span>
-<span id="cb26-182"><a href="#cb26-182" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb26-183"><a href="#cb26-183" aria-hidden="true" tabindex="-1"></a>    fit()  <span class="co"># returns history, best_epoch, best_acc</span></span>
+<span id="cb26-165"><a href="#cb26-165" aria-hidden="true" tabindex="-1"></a>                <span class="co"># Save best model state to file</span></span>
+<span id="cb26-166"><a href="#cb26-166" aria-hidden="true" tabindex="-1"></a>                torch.save(</span>
+<span id="cb26-167"><a href="#cb26-167" aria-hidden="true" tabindex="-1"></a>                    {<span class="st">"model_state_dict"</span>: model.state_dict(), <span class="st">"epoch"</span>: epoch, <span class="st">"val_acc"</span>: val_acc},</span>
+<span id="cb26-168"><a href="#cb26-168" aria-hidden="true" tabindex="-1"></a>                    root <span class="op">/</span> <span class="st">"best.pt"</span>,</span>
+<span id="cb26-169"><a href="#cb26-169" aria-hidden="true" tabindex="-1"></a>                )</span>
+<span id="cb26-170"><a href="#cb26-170" aria-hidden="true" tabindex="-1"></a>                marker <span class="op">=</span> <span class="st">" *"</span></span>
+<span id="cb26-171"><a href="#cb26-171" aria-hidden="true" tabindex="-1"></a>            <span class="cf">else</span>:</span>
+<span id="cb26-172"><a href="#cb26-172" aria-hidden="true" tabindex="-1"></a>                wait <span class="op">+=</span> <span class="dv">1</span></span>
+<span id="cb26-173"><a href="#cb26-173" aria-hidden="true" tabindex="-1"></a>            <span class="bu">print</span>(</span>
+<span id="cb26-174"><a href="#cb26-174" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"epoch </span><span class="sc">{</span>epoch<span class="sc">:2d}</span><span class="ss">  train </span><span class="sc">{</span>train_loss<span class="sc">:.3f}</span><span class="ss">  val </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">  "</span></span>
+<span id="cb26-175"><a href="#cb26-175" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"acc </span><span class="sc">{</span>val_acc<span class="sc">:5.1%}</span><span class="ss">  lr </span><span class="sc">{</span>scheduler<span class="sc">.</span>get_last_lr()[<span class="dv">0</span>]<span class="sc">:.2e}</span><span class="ss">  "</span></span>
+<span id="cb26-176"><a href="#cb26-176" aria-hidden="true" tabindex="-1"></a>                <span class="ss">f"</span><span class="sc">{</span>time<span class="sc">.</span>perf_counter() <span class="op">-</span> t0<span class="sc">:4.1f}</span><span class="ss"> s</span><span class="sc">{</span>marker<span class="sc">}</span><span class="ss">"</span></span>
+<span id="cb26-177"><a href="#cb26-177" aria-hidden="true" tabindex="-1"></a>            )</span>
+<span id="cb26-178"><a href="#cb26-178" aria-hidden="true" tabindex="-1"></a>            <span class="cf">if</span> wait <span class="op">&gt;=</span> patience:</span>
+<span id="cb26-179"><a href="#cb26-179" aria-hidden="true" tabindex="-1"></a>                <span class="bu">print</span>(<span class="ss">f"early stop: no improvement for </span><span class="sc">{</span>patience<span class="sc">}</span><span class="ss"> epochs"</span>)</span>
+<span id="cb26-180"><a href="#cb26-180" aria-hidden="true" tabindex="-1"></a>                <span class="cf">break</span></span>
+<span id="cb26-181"><a href="#cb26-181" aria-hidden="true" tabindex="-1"></a>        <span class="co"># Save history to file for plotting</span></span>
+<span id="cb26-182"><a href="#cb26-182" aria-hidden="true" tabindex="-1"></a>        torch.save(history, root <span class="op">/</span> <span class="st">"history.pt"</span>)</span>
+<span id="cb26-183"><a href="#cb26-183" aria-hidden="true" tabindex="-1"></a>        <span class="cf">return</span> history, best_epoch, best_acc</span>
 <span id="cb26-184"><a href="#cb26-184" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb26-185"><a href="#cb26-185" aria-hidden="true" tabindex="-1"></a>    ckpt <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"best.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
-<span id="cb26-186"><a href="#cb26-186" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Best epoch: </span><span class="sc">{</span>ckpt[<span class="st">'epoch'</span>]<span class="sc">}</span><span class="ss"> (val acc: </span><span class="sc">{</span>ckpt[<span class="st">'val_acc'</span>]<span class="sc">:.1%}</span><span class="ss">)"</span>)</span>
-<span id="cb26-187"><a href="#cb26-187" aria-hidden="true" tabindex="-1"></a>    model.load_state_dict(ckpt[<span class="st">"model"</span>])</span>
-<span id="cb26-188"><a href="#cb26-188" aria-hidden="true" tabindex="-1"></a>    val_loss, val_acc <span class="op">=</span> evaluate()</span>
-<span id="cb26-189"><a href="#cb26-189" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Restored model: val loss </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">, acc </span><span class="sc">{</span>val_acc<span class="sc">:.1%}</span><span class="ss">"</span>)</span>
-<span id="cb26-190"><a href="#cb26-190" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb26-191"><a href="#cb26-191" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb26-192"><a href="#cb26-192" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
-<span id="cb26-193"><a href="#cb26-193" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb26-185"><a href="#cb26-185" aria-hidden="true" tabindex="-1"></a>    fit()  <span class="co"># returns history, best_epoch, best_acc</span></span>
+<span id="cb26-186"><a href="#cb26-186" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb26-187"><a href="#cb26-187" aria-hidden="true" tabindex="-1"></a>    ckpt <span class="op">=</span> torch.load(root <span class="op">/</span> <span class="st">"best.pt"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
+<span id="cb26-188"><a href="#cb26-188" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Best epoch: </span><span class="sc">{</span>ckpt[<span class="st">'epoch'</span>]<span class="sc">}</span><span class="ss"> (val acc: </span><span class="sc">{</span>ckpt[<span class="st">'val_acc'</span>]<span class="sc">:.1%}</span><span class="ss">)"</span>)</span>
+<span id="cb26-189"><a href="#cb26-189" aria-hidden="true" tabindex="-1"></a>    model.load_state_dict(ckpt[<span class="st">"model_state_dict"</span>])</span>
+<span id="cb26-190"><a href="#cb26-190" aria-hidden="true" tabindex="-1"></a>    val_loss, val_acc <span class="op">=</span> evaluate()</span>
+<span id="cb26-191"><a href="#cb26-191" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(<span class="ss">f"Restored model: val loss </span><span class="sc">{</span>val_loss<span class="sc">:.3f}</span><span class="ss">, acc </span><span class="sc">{</span>val_acc<span class="sc">:.1%}</span><span class="ss">"</span>)</span>
+<span id="cb26-192"><a href="#cb26-192" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb26-193"><a href="#cb26-193" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb26-194"><a href="#cb26-194" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="va">__name__</span> <span class="op">==</span> <span class="st">"__main__"</span>:</span>
+<span id="cb26-195"><a href="#cb26-195" aria-hidden="true" tabindex="-1"></a>    main()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 </div>
 </div>

@@ -633,7 +633,7 @@ gtag('config', 'G-7E8D6VP6FH', { 'anonymize_ip': true});
 <section id="the-validation-pipeline" class="level2">
 <h2 class="anchored" data-anchor-id="the-validation-pipeline">The validation pipeline</h2>
 <p>A model needs every input as a <span class="codelike">float32</span> tensor of the same shape, with values in a comparable range. For evaluation, this conversion must be deterministic.</p>
-<p>In addition to <code>T.ToImage</code> and <code>T.ToDtype</code> that we saw in the previous section, we will use <a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html"><code>T.Normalize</code></a> which standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the <a href="https://en.wikipedia.org/wiki/ImageNet">ImageNet dataset</a> because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable.</p>
+<p>In addition to <code>T.ToImage()</code> and <code>T.ToDtype()</code> that we saw in the previous section, we will use <a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.Normalize.html"><code>T.Normalize()</code></a> which standardizes each channel (red, green, and blue) by subtracting the mean and dividing by the standard deviation. We use the mean and standard deviation of the <a href="https://en.wikipedia.org/wiki/ImageNet">ImageNet dataset</a> because later in the course we will use models pretrained on ImageNet, which expect inputs normalized exactly this way. We adopt them for the whole course, including our from-scratch baseline, so that every run stays comparable.</p>
 <p>Let’s explore what happens to our images as they move through the pipeline.</p>
 <p><a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToImage.html"><code>T.ToImage()</code></a> turns the PIL image into a <span class="codelike">uint8</span> tensor of shape <code>(3, 64, 64)</code> (channels first, which is the layout that PyTorch expects). The values are raw pixel intensities from <code>0</code> to <code>255</code>:</p>
 <div id="2d7e8a4e" class="cell" data-execution_count="6">
@@ -647,7 +647,7 @@ Tensor type: torch.uint8
 Min, max: 43, 118</code></pre>
 </div>
 </div>
-<p><a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToDtype.html"><code>T.ToDtype</code></a> with <code>scale=True</code> rescales to <code>[0, 1]</code> while converting to <span class="codelike">float32</span> (the data type models compute in):</p>
+<p><a href="https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToDtype.html"><code>T.ToDtype()</code></a> with <code>scale=True</code> rescales to <code>[0, 1]</code> while converting to <span class="codelike">float32</span> (the data type models compute in):</p>
 <div id="627b5652" class="cell" data-execution_count="7">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> T.ToDtype(torch.float32, scale<span class="op">=</span><span class="va">True</span>)(x)</span>
 <span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(</span>
@@ -676,7 +676,7 @@ Tensor type: torch.float32
 Min, max: -1.38, 0.25</code></pre>
 </div>
 </div>
-<p>Let’s combine the three steps with <code>T.Compose</code> (<code>T.Normalize()</code> goes at the end because it needs tensors as inputs):</p>
+<p>Let’s combine the three steps with <code>T.Compose()</code> (<code>T.Normalize()</code> goes at the end because it needs tensors as inputs):</p>
 <div id="3f81a0f9" class="cell" data-execution_count="9">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>val_tf <span class="op">=</span> T.Compose(</span>
 <span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>    [</span>
@@ -794,7 +794,7 @@ Min, max: -1.38, 0.25</code></pre>
 <p>In addition to the 3 transforms we used for the validation pipeline, we will use <code>T.RandomHorizontalFlip()</code>, <code>T.RandomVerticalFlip()</code>, and <code>T.RandomRotation()</code> as our augmentation techniques.</p>
 <p>Now comes the question of the order…</p>
 <p><code>T.Normalize()</code> stays at the end because it needs tensors as inputs and it outputs pixel values out of the standard range that other image transformations expect.</p>
-<p><code>T.ToDtype</code> remains second last: applying our random transformations on <span class="codelike">float32</span> would be computationally expensive.</p>
+<p><code>T.ToDtype()</code> remains second last: applying our random transformations on <span class="codelike">float32</span> would be computationally expensive.</p>
 <p>The order of the 3 random transforms shouldn’t matter.</p>
 <p>The open question is where <code>T.ToImage()</code> goes. The tempting answer is first: everything after it is then a tensor. Let’s do some benchmarking on both orders on 200 decoded training images:</p>
 <div id="d90771ed" class="cell" data-execution_count="11">
@@ -832,11 +832,11 @@ ToImage last:  181 µs per image</code></pre>
 <span id="cb18-10"><a href="#cb18-10" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 <div class="info">
-<p>To sum up the order of transforms in <code>T.Compose()</code>:</p>
+<p>To sum up, here is the order of transforms to pass to <code>T.Compose()</code>:</p>
 <ul>
-<li>PIL image augmentation first, then</li>
-<li>type and scale conversions, and finally</li>
-<li>standardization last.</li>
+<li>PIL image augmentations first.</li>
+<li>Type and scale conversions next.</li>
+<li>Standardization last.</li>
 </ul>
 </div>
 <p>Here is one image (a highway) next to seven versions of it produced by the random part of the pipeline:</p>
@@ -938,7 +938,7 @@ ToImage last:  181 µs per image</code></pre>
 </div>
 </div>
 <p>Every line is all <code>True</code> or all <code>False</code>: never a mix. Per-sample randomness must therefore happen on the dataset side, one <code>__getitem__()</code> at a time, as we have set up.</p>
-<p>Batched calls remain useful for deterministic transforms such as <code>Normalize</code>.</p>
+<p>Batched calls remain useful for deterministic transforms such as <code>T.Normalize()</code>.</p>
 
 
 
