@@ -86,6 +86,7 @@ def main():
             shuffle=True,
             generator=torch.Generator().manual_seed(42),
             num_workers=num_workers,
+            persistent_workers=True,
             pin_memory=True,
         )
         for epoch in range(2):  # warmup, then the timed epoch

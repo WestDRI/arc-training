@@ -62,6 +62,8 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 8,
+        "persistent_workers": True,
+        "pin_memory": True,
     }
     train_loader = DataLoader(
         train,

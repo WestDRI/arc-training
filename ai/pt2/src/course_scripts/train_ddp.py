@@ -85,6 +85,8 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 8,
+        "persistent_workers": True,
+        "pin_memory": True,
     }
     train_loader = DataLoader(train, sampler=sampler, **loader_kwargs)
     # each rank evaluates its share of the validation set: no overlap, no image left out

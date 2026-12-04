@@ -59,6 +59,8 @@ def main():
     loader_kwargs = {
         "batch_size": 64,
         "num_workers": 8,
+        "persistent_workers": True,
+        "pin_memory": True,
     }
     val_loader = DataLoader(val, **loader_kwargs)
     print(f"Validation images: {len(val)}")
