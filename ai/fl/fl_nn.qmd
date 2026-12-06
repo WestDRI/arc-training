@@ -81,6 +81,9 @@ load -> proc -> nn -> opt -> train -> cp [dir=none]
 Package and module necessary for this section:
 
 ```{python}
+# to get callables from functions with fewer arguments
+from functools import partial
+
 # to define the jax.Array type
 import jax
 
@@ -89,9 +92,6 @@ import jax.numpy as jnp
 
 # to define the model architecture
 from flax import nnx
-
-# to get callables from functions with fewer arguments
-from functools import partial
 ```
 
 ## The Flax NNX API
@@ -126,14 +126,14 @@ Define the model architecture:
 
 ```{python}
 class Linear(nnx.Module):
-  def __init__(self, din: int, dout: int, *, rngs: nnx.Rngs):
-    key = rngs.params()
-    self.w = nnx.Param(jax.random.uniform(key, (din, dout)))
-    self.b = nnx.Param(jnp.zeros((dout,)))
-    self.din, self.dout = din, dout
+    def __init__(self, din: int, dout: int, *, rngs: nnx.Rngs):
+        key = rngs.params()
+        self.w = nnx.Param(jax.random.uniform(key, (din, dout)))
+        self.b = nnx.Param(jnp.zeros((dout,)))
+        self.din, self.dout = din, dout
 
-  def __call__(self, x: jax.Array):
-    return x @ self.w + self.b
+    def __call__(self, x: jax.Array):
+        return x @ self.w + self.b
 ```
 
 Instantiate the model:
@@ -171,28 +171,28 @@ And here is the implementation in Flax NNX:
 
 ```{python}
 class MLP(nnx.Module):
+    def __init__(
+        self,
+        # 28x28 pixel images with 1 channel
+        n_features: int = 784,
+        n_hidden: int = 300,
+        # 10 digits
+        n_targets: int = 10,
+        *,
+        rngs: nnx.Rngs,
+    ):
+        self.n_features = n_features
+        self.layer1 = nnx.Linear(n_features, n_hidden, rngs=rngs)
+        self.layer2 = nnx.Linear(n_hidden, n_hidden, rngs=rngs)
+        self.layer3 = nnx.Linear(n_hidden, n_targets, rngs=rngs)
 
-  def __init__(
-          self,
-          # 28x28 pixel images with 1 channel
-          n_features: int = 784,
-          n_hidden: int = 300,
-          # 10 digits
-          n_targets: int = 10,
-          *,
-          rngs: nnx.Rngs
-  ):
-    self.n_features = n_features
-    self.layer1 = nnx.Linear(n_features, n_hidden, rngs=rngs)
-    self.layer2 = nnx.Linear(n_hidden, n_hidden, rngs=rngs)
-    self.layer3 = nnx.Linear(n_hidden, n_targets, rngs=rngs)
+    def __call__(self, x):
+        x = x.reshape(x.shape[0], self.n_features)  # flatten
+        x = nnx.selu(self.layer1(x))
+        x = nnx.selu(self.layer2(x))
+        x = self.layer3(x)
+        return x
 
-  def __call__(self, x):
-    x = x.reshape(x.shape[0], self.n_features) # flatten
-    x = nnx.selu(self.layer1(x))
-    x = nnx.selu(self.layer2(x))
-    x = self.layer3(x)
-    return x
 
 # instantiate the model
 model = MLP(rngs=nnx.Rngs(0))
@@ -222,24 +222,25 @@ You can find the [keras](https://github.com/keras-team/keras) code [here](https:
 
 ```{python}
 class LeNet(nnx.Module):
-  """An adapted LeNet-5 model."""
+    """An adapted LeNet-5 model."""
 
-  def __init__(self, *, rngs: nnx.Rngs):
-    self.conv1 = nnx.Conv(1, 6, kernel_size=(5, 5), rngs=rngs)
-    self.max_pool = partial(nnx.max_pool, window_shape=(2, 2), strides=(2, 2))
-    self.conv2 = nnx.Conv(6, 16, kernel_size=(5, 5), rngs=rngs)
-    self.linear1 = nnx.Linear(16 * 4 * 4, 120, rngs=rngs)
-    self.linear2 = nnx.Linear(120, 84, rngs=rngs)
-    self.linear3 = nnx.Linear(84, 10, rngs=rngs)
+    def __init__(self, *, rngs: nnx.Rngs):
+        self.conv1 = nnx.Conv(1, 6, kernel_size=(5, 5), rngs=rngs)
+        self.max_pool = partial(nnx.max_pool, window_shape=(2, 2), strides=(2, 2))
+        self.conv2 = nnx.Conv(6, 16, kernel_size=(5, 5), rngs=rngs)
+        self.linear1 = nnx.Linear(16 * 4 * 4, 120, rngs=rngs)
+        self.linear2 = nnx.Linear(120, 84, rngs=rngs)
+        self.linear3 = nnx.Linear(84, 10, rngs=rngs)
 
-  def __call__(self, x):
-    x = self.max_pool(nnx.relu(self.conv1(x)))
-    x = self.max_pool(nnx.relu(self.conv2(x)))
-    x = x.reshape(x.shape[0], -1)  # flatten
-    x = nnx.relu(self.linear1(x))
-    x = nnx.relu(self.linear2(x))
-    x = self.linear3(x)
-    return x
+    def __call__(self, x):
+        x = self.max_pool(nnx.relu(self.conv1(x)))
+        x = self.max_pool(nnx.relu(self.conv2(x)))
+        x = x.reshape(x.shape[0], -1)  # flatten
+        x = nnx.relu(self.linear1(x))
+        x = nnx.relu(self.linear2(x))
+        x = self.linear3(x)
+        return x
+
 
 # instantiate the model
 model = LeNet(rngs=nnx.Rngs(0))
@@ -254,7 +255,7 @@ NNX API references:
 
 - [flax.nnx.Conv](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/nn/linear.html#flax.nnx.Conv) convolution module
 - [flax.nnx.Linear](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/nn/linear.html#flax.nnx.Linear) layer class
-- `flax.nnx.max_pool` is [missing in the API documentation](https://github.com/google/flax/issues/4271) as of April 2025
+- [flax.nnx.max_pool](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/nn/pooling.html#flax.nnx.max_pool) pooling function
 - [flax.nnx.relu](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/nn/activations.html#flax.nnx.relu) activation function
 
 :::
@@ -287,8 +288,11 @@ class VisionTransformer(nnx.Module):
         hidden_size: int = 768,
         dropout_rate: float = 0.1,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ):
+        if rngs is None:
+            rngs = nnx.Rngs(0)
+
         # Patch and position embedding
         n_patches = (img_size // patch_size) ** 2
         self.patch_embeddings = nnx.Conv(
@@ -306,7 +310,7 @@ class VisionTransformer(nnx.Module):
             initializer(
                 rngs.params(),
                 (1, n_patches + 1, hidden_size),
-                jnp.float32
+                jnp.float32,
             )
         )
         self.dropout = nnx.Dropout(dropout_rate, rngs=rngs)
@@ -314,16 +318,18 @@ class VisionTransformer(nnx.Module):
         self.cls_token = nnx.Param(jnp.zeros((1, 1, hidden_size)))
 
         # Transformer Encoder blocks
-        self.encoder = nnx.Sequential(*[
-            TransformerEncoder(
-                hidden_size,
-                mlp_dim,
-                num_heads,
-                dropout_rate,
-                rngs=rngs
-            )
-            for i in range(num_layers)
-        ])
+        self.encoder = nnx.Sequential(
+            *[
+                TransformerEncoder(
+                    hidden_size,
+                    mlp_dim,
+                    num_heads,
+                    dropout_rate,
+                    rngs=rngs,
+                )
+                for _ in range(num_layers)
+            ]
+        )
         self.final_norm = nnx.LayerNorm(hidden_size, rngs=rngs)
 
         # Classification head
@@ -350,6 +356,7 @@ class VisionTransformer(nnx.Module):
         # Classification
         return self.classifier(x)
 
+
 class TransformerEncoder(nnx.Module):
     def __init__(
         self,
@@ -358,8 +365,10 @@ class TransformerEncoder(nnx.Module):
         num_heads: int,
         dropout_rate: float = 0.0,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ) -> None:
+        if rngs is None:
+            rngs = nnx.Rngs(0)
 
         self.norm1 = nnx.LayerNorm(hidden_size, rngs=rngs)
         self.attn = nnx.MultiHeadAttention(
@@ -385,9 +394,14 @@ class TransformerEncoder(nnx.Module):
         x = x + self.attn(self.norm1(x))
         x = x + self.mlp(self.norm2(x))
         return x
+```
+
+Let's run it on a batch of 4 fake images:
+
+```{python}
+model = VisionTransformer(num_classes=1000)
 
 x = jnp.ones((4, 224, 224, 3))
-model = VisionTransformer(num_classes=1000)
 y = model(x)
 print("Predictions shape: ", y.shape)
 ```

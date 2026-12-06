@@ -78,24 +78,23 @@ load -> proc -> nn -> opt -> train -> cp [dir=none]
 
 ## Minimal necessary code from previous sections
 
-```{.python}
-from datasets import load_dataset
-import numpy as np
-from torchvision.transforms import v2 as T
+```{python}
 import grain.python as grain
 import jax
 import jax.numpy as jnp
+import numpy as np
+from datasets import load_dataset
 from flax import nnx
-from transformers import FlaxViTForImageClassification
+from flax.serialization import msgpack_restore
+from huggingface_hub import hf_hub_download
+from torchvision.transforms import v2 as T
 
 train_size = 5 * 750
 val_size = 5 * 250
 
-train_dataset = load_dataset("ethz/food101",
-                             split=f"train[:{train_size}]")
+train_dataset = load_dataset("ethz/food101", split=f"train[:{train_size}]")
 
-val_dataset = load_dataset("ethz/food101",
-                           split=f"validation[:{val_size}]")
+val_dataset = load_dataset("ethz/food101", split=f"validation[:{val_size}]")
 
 labels_mapping = {}
 index = 0
@@ -109,8 +108,10 @@ inv_labels_mapping = {v: k for k, v in labels_mapping.items()}
 
 img_size = 224
 
+
 def to_np_array(pil_image):
-  return np.asarray(pil_image.convert("RGB"))
+    return np.asarray(pil_image.convert("RGB"))
+
 
 def normalize(image):
     mean = np.array([0.5, 0.5, 0.5], dtype=np.float32)
@@ -118,30 +119,34 @@ def normalize(image):
     image = image.astype(np.float32) / 255.0
     return (image - mean) / std
 
-tv_train_transforms = T.Compose([
-    T.RandomResizedCrop((img_size, img_size), scale=(0.7, 1.0)),
-    T.RandomHorizontalFlip(),
-    T.ColorJitter(0.2, 0.2, 0.2),
-    T.Lambda(to_np_array),
-    T.Lambda(normalize),
-])
 
-tv_test_transforms = T.Compose([
-    T.Resize((img_size, img_size)),
-    T.Lambda(to_np_array),
-    T.Lambda(normalize),
-])
+tv_train_transforms = T.Compose(
+    [
+        T.RandomResizedCrop((img_size, img_size), scale=(0.7, 1.0)),
+        T.RandomHorizontalFlip(),
+        T.ColorJitter(0.2, 0.2, 0.2),
+        T.Lambda(to_np_array),
+        T.Lambda(normalize),
+    ]
+)
+
+tv_test_transforms = T.Compose(
+    [
+        T.Resize((img_size, img_size)),
+        T.Lambda(to_np_array),
+        T.Lambda(normalize),
+    ]
+)
+
 
 def get_transform(fn):
     def wrapper(batch):
-        batch["image"] = [
-            fn(pil_image) for pil_image in batch["image"]
-        ]
-        batch["label"] = [
-            labels_mapping[label] for label in batch["label"]
-        ]
+        batch["image"] = [fn(pil_image) for pil_image in batch["image"]]
+        batch["label"] = [labels_mapping[label] for label in batch["label"]]
         return batch
+
     return wrapper
+
 
 train_transforms = get_transform(tv_train_transforms)
 val_transforms = get_transform(tv_test_transforms)
@@ -176,7 +181,7 @@ train_loader = grain.DataLoader(
     worker_buffer_size=2,
     operations=[
         grain.Batch(train_batch_size, drop_remainder=True),
-    ]
+    ],
 )
 
 val_loader = grain.DataLoader(
@@ -186,8 +191,9 @@ val_loader = grain.DataLoader(
     worker_buffer_size=2,
     operations=[
         grain.Batch(val_batch_size),
-    ]
+    ],
 )
+
 
 class VisionTransformer(nnx.Module):
     def __init__(
@@ -202,8 +208,11 @@ class VisionTransformer(nnx.Module):
         hidden_size: int = 768,
         dropout_rate: float = 0.1,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ):
+        if rngs is None:
+            rngs = nnx.Rngs(0)
+
         # Patch and position embedding
         n_patches = (img_size // patch_size) ** 2
         self.patch_embeddings = nnx.Conv(
@@ -221,7 +230,7 @@ class VisionTransformer(nnx.Module):
             initializer(
                 rngs.params(),
                 (1, n_patches + 1, hidden_size),
-                jnp.float32
+                jnp.float32,
             )
         )
         self.dropout = nnx.Dropout(dropout_rate, rngs=rngs)
@@ -229,16 +238,18 @@ class VisionTransformer(nnx.Module):
         self.cls_token = nnx.Param(jnp.zeros((1, 1, hidden_size)))
 
         # Transformer Encoder blocks
-        self.encoder = nnx.Sequential(*[
-            TransformerEncoder(
-                hidden_size,
-                mlp_dim,
-                num_heads,
-                dropout_rate,
-                rngs=rngs
-            )
-            for i in range(num_layers)
-        ])
+        self.encoder = nnx.Sequential(
+            *[
+                TransformerEncoder(
+                    hidden_size,
+                    mlp_dim,
+                    num_heads,
+                    dropout_rate,
+                    rngs=rngs,
+                )
+                for _ in range(num_layers)
+            ]
+        )
         self.final_norm = nnx.LayerNorm(hidden_size, rngs=rngs)
 
         # Classification head
@@ -265,6 +276,7 @@ class VisionTransformer(nnx.Module):
         # Classification
         return self.classifier(x)
 
+
 class TransformerEncoder(nnx.Module):
     def __init__(
         self,
@@ -273,8 +285,10 @@ class TransformerEncoder(nnx.Module):
         num_heads: int,
         dropout_rate: float = 0.0,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ) -> None:
+        if rngs is None:
+            rngs = nnx.Rngs(0)
 
         self.norm1 = nnx.LayerNorm(hidden_size, rngs=rngs)
         self.attn = nnx.MultiHeadAttention(
@@ -301,26 +315,28 @@ class TransformerEncoder(nnx.Module):
         x = x + self.mlp(self.norm2(x))
         return x
 
+
 model = VisionTransformer(num_classes=1000)
 
-tf_model = FlaxViTForImageClassification.from_pretrained('google/vit-base-patch16-224')
+weights_file = hf_hub_download("google/vit-base-patch16-224", "flax_model.msgpack")
 
-def vit_inplace_copy_weights(*, src_model, dst_model):
-    assert isinstance(src_model, FlaxViTForImageClassification)
+with open(weights_file, "rb") as f:
+    pretrained_params = msgpack_restore(f.read())
+
+
+def vit_inplace_copy_weights(*, src_params, dst_model):
+    assert isinstance(src_params, dict)
     assert isinstance(dst_model, VisionTransformer)
 
-    tf_model_params = src_model.params
-    tf_model_params_fstate = nnx.traversals.flatten_mapping(tf_model_params)
-
-    flax_model_params = nnx.state(dst_model, nnx.Param)
-    flax_model_params_fstate = flax_model_params.flat_state()
+    src_params_flat = nnx.traversals.flatten_mapping(src_params)
+    dst_params_flat = dict(nnx.to_flat_state(nnx.state(dst_model, nnx.Param)))
 
     params_name_mapping = {
         ("cls_token",): ("vit", "embeddings", "cls_token"),
         ("position_embeddings",): (
             "vit",
             "embeddings",
-            "position_embeddings"
+            "position_embeddings",
         ),
         **{
             ("patch_embeddings", x): (
@@ -328,7 +344,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "embeddings",
                 "patch_embeddings",
                 "projection",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
         },
@@ -341,7 +357,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "attention",
                 "attention",
                 y,
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for y in ["key", "value", "query"]
@@ -356,7 +372,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "attention",
                 "output",
                 "dense",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for i in range(12)
@@ -369,7 +385,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 str(i),
                 y2,
                 "dense",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for y1, y2 in [(0, "intermediate"), (3, "output")]
@@ -377,34 +393,33 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
         },
         **{
             ("encoder", "layers", i, y1, x): (
-                "vit", "encoder", "layer", str(i), y2, x
+                "vit",
+                "encoder",
+                "layer",
+                str(i),
+                y2,
+                x,
             )
             for x in ["scale", "bias"]
             for y1, y2 in [
-                    ("norm1", "layernorm_before"),
-                    ("norm2", "layernorm_after")
+                ("norm1", "layernorm_before"),
+                ("norm2", "layernorm_after"),
             ]
             for i in range(12)
         },
-        **{
-            ("final_norm", x): ("vit", "layernorm", x)
-            for x in ["scale", "bias"]
-        },
-        **{
-            ("classifier", x): ("classifier", x)
-            for x in ["kernel", "bias"]
-        }
+        **{("final_norm", x): ("vit", "layernorm", x) for x in ["scale", "bias"]},
+        **{("classifier", x): ("classifier", x) for x in ["kernel", "bias"]},
     }
 
-    nonvisited = set(flax_model_params_fstate.keys())
+    nonvisited = set(dst_params_flat.keys())
 
     for key1, key2 in params_name_mapping.items():
-        assert key1 in flax_model_params_fstate, key1
-        assert key2 in tf_model_params_fstate, (key1, key2)
+        assert key1 in dst_params_flat, key1
+        assert key2 in src_params_flat, (key1, key2)
 
         nonvisited.remove(key1)
 
-        src_value = tf_model_params_fstate[key2]
+        src_value = src_params_flat[key2]
         if key2[-1] == "kernel" and key2[-2] in ("key", "value", "query"):
             shape = src_value.shape
             src_value = src_value.reshape((shape[0], 12, 64))
@@ -416,20 +431,22 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
             shape = src_value.shape
             src_value = src_value.reshape((12, 64, shape[-1]))
 
-        dst_value = flax_model_params_fstate[key1]
-        assert src_value.shape == dst_value.value.shape, (
-            key2, src_value.shape, key1, dst_value.value.shape
+        dst_value = dst_params_flat[key1]
+        assert src_value.shape == dst_value.shape, (
+            key2,
+            src_value.shape,
+            key1,
+            dst_value.shape,
         )
-        dst_value.value = src_value.copy()
-        assert dst_value.value.mean() == src_value.mean(), (
-            dst_value.value, src_value.mean()
-        )
+        dst_value[...] = src_value.copy()
+        assert (dst_value[...] == src_value).all(), (key1, dst_value[...], src_value)
 
     assert len(nonvisited) == 0, nonvisited
 
-    nnx.update(dst_model, nnx.State.from_flat_path(flax_model_params_fstate))
+    nnx.update(dst_model, nnx.from_flat_state(dst_params_flat))
 
-vit_inplace_copy_weights(src_model=tf_model, dst_model=model)
+
+vit_inplace_copy_weights(src_params=pretrained_params, dst_model=model)
 
 model.classifier = nnx.Linear(model.classifier.in_features, 5, rngs=nnx.Rngs(0))
 ```
@@ -440,25 +457,32 @@ model.classifier = nnx.Linear(model.classifier.in_features, 5, rngs=nnx.Rngs(0))
 
 Packages and modules necessary for this section:
 
-```{.python}
+```{python}
+# to plot the learning rate
+import matplotlib.pyplot as plt
+
 # to set the learning rate and optimizer
 import optax
-
-# to plot the evolution of learning rate
-import matplotlib.pyplot as plt
 ```
 
 ## Optimizer and learning rate schedule
 
-```{.python}
+We train for 3 passes (epochs) over the data and the learning rate decreases linearly from `learning_rate` to 0 over all the training steps:
+
+```{python}
 num_epochs = 3
 learning_rate = 0.001
 momentum = 0.8
 total_steps = len(train_dataset) // train_batch_size
 
 lr_schedule = optax.linear_schedule(learning_rate, 0.0, num_epochs * total_steps)
+```
 
+Here is the evolution of the learning rate:
+
+```{python}
 iterate_subsample = np.linspace(0, num_epochs * total_steps, 100)
+
 plt.plot(
     np.linspace(0, num_epochs, len(iterate_subsample)),
     [lr_schedule(i) for i in iterate_subsample],
@@ -470,13 +494,21 @@ plt.ylabel("Learning rate")
 plt.grid()
 plt.xlim((0, num_epochs))
 plt.show()
+```
 
-optimizer = nnx.Optimizer(model, optax.sgd(lr_schedule, momentum, nesterov=True))
+The optimizer is [stochastic gradient descent](https://optax.readthedocs.io/en/latest/api/generated/optax.sgd.html#optax.sgd) with Nesterov momentum. `nnx.Optimizer` associates it with our model: its `wrt` argument (for "with respect to") specifies which variables of the model the optimizer updates, here its parameters:
+
+```{python}
+optimizer = nnx.Optimizer(
+    model, optax.sgd(lr_schedule, momentum, nesterov=True), wrt=nnx.Param
+)
 ```
 
 ## Loss function
 
-```{.python}
+We use the softmax cross-entropy, averaged over the batch. The function returns the loss and the logits (the unnormalized scores of the classes) since the logits are needed to compute the accuracy:
+
+```{python}
 def compute_losses_and_logits(model: nnx.Module, images: jax.Array, labels: jax.Array):
     logits = model(images)
 
@@ -490,31 +522,37 @@ def compute_losses_and_logits(model: nnx.Module, images: jax.Array, labels: jax.
 
 This is the part that is computationally intensive and where we want to use JAX and its efficiency. In particular, we want to JIT-compile the functions that will do the training and evaluation.
 
-JAX requires a strictly functional programming version of Python. This is what allows its internal representations (the Jaxprs) to perform [transformations](https://docs.jax.dev/en/latest/key-concepts.html#transformations) (`jax.jit`, `jax.vmap`, `jax.pmap`, and `jax.grad` and the convenience decorators `@jax.jit`, `@jax.vmap`, `@jax.pmap`, and `@jax.grad`).
+JAX requires strictly functional code. This is what allows its internal representations (the Jaxprs) to perform [transformations](https://docs.jax.dev/en/latest/key-concepts.html#transformations): `jax.jit`, `jax.vmap`, `jax.pmap`, and `jax.grad` (and the convenience decorators `@jax.jit`, `@jax.vmap`, `@jax.pmap`, and `@jax.grad`).
 
-Flax does not respect this anymore with the new NNX API. The JAX transformations can thus not be applied directly in Flax (as they were in the Linen API) and require [adapted versions](https://flax.readthedocs.io/en/latest/guides/jax_and_nnx_transforms.html) that handle objects' states under the hood. The NNX versions of these transformations are called `nnx.jit`, `nnx.vmap`, `nnx.pmap`, and `nnx.grad` (and the convenience decorators `@nnx.jit`, `@nnx.vmap`, `@nnx.pmap`, and `@nnx.grad`).
+With the new NNX API, Flax no longer follows this constraint. The JAX transformations can thus not be applied directly to Flax models (as they were in the Linen API) and require [adapted versions](https://flax.readthedocs.io/en/latest/guides/jax_and_nnx_transforms.html) that handle the state of the objects under the hood. The NNX versions of these transformations are called `nnx.jit`, `nnx.vmap`, `nnx.pmap`, and `nnx.grad` (and the convenience decorators `@nnx.jit`, `@nnx.vmap`, `@nnx.pmap`, and `@nnx.grad`).
 
-```{.python}
+A training step computes the gradients of the loss with respect to the model parameters and lets the optimizer update them:
+
+```{python}
 @nnx.jit
 def train_step(
     model: nnx.Module, optimizer: nnx.Optimizer, batch: dict[str, np.ndarray]
 ):
-    # Convert np.ndarray to jax.Array on GPU
+    # Copy the data to the device used by JAX (a GPU if there is one)
     images = jnp.array(batch["image"])
     labels = jnp.array(batch["label"], dtype=jnp.int32)
 
     grad_fn = nnx.value_and_grad(compute_losses_and_logits, has_aux=True)
-    (loss, logits), grads = grad_fn(model, images, labels)
+    (loss, _), grads = grad_fn(model, images, labels)
 
-    optimizer.update(grads)  # In-place updates.
+    optimizer.update(model, grads)  # In-place updates.
 
     return loss
+```
 
+An evaluation step only computes the loss and the logits, and passes them to the metrics:
+
+```{python}
 @nnx.jit
 def eval_step(
     model: nnx.Module, batch: dict[str, np.ndarray], eval_metrics: nnx.MultiMetric
 ):
-    # Convert np.ndarray to jax.Array on GPU
+    # Copy the data to the device used by JAX (a GPU if there is one)
     images = jnp.array(batch["image"])
     labels = jnp.array(batch["label"], dtype=jnp.int32)
     loss, logits = compute_losses_and_logits(model, images, labels)
@@ -528,9 +566,11 @@ def eval_step(
 
 ## Training metrics
 
-```{.python}
+At the end of each epoch, we will evaluate the model on the validation set. `nnx.MultiMetric` accumulates the metrics of all the validation batches: here, the average loss and the accuracy. We will also record the loss of every training batch:
+
+```{python}
 eval_metrics = nnx.MultiMetric(
-    loss=nnx.metrics.Average('loss'),
+    loss=nnx.metrics.Average("loss"),
     accuracy=nnx.metrics.Accuracy(),
 )
 
@@ -543,3 +583,17 @@ eval_metrics_history = {
     "val_accuracy": [],
 }
 ```
+
+:::{.notenoit}
+
+API references:
+
+- [optax.sgd](https://optax.readthedocs.io/en/latest/api/generated/optax.sgd.html#optax.sgd) optimizer
+- [optax.linear_schedule](https://optax.readthedocs.io/en/latest/api/generated/optax.schedules.linear_schedule.html#optax.schedules.linear_schedule) schedule function
+- [optax.softmax_cross_entropy_with_integer_labels](https://optax.readthedocs.io/en/latest/api/generated/optax.losses.softmax_cross_entropy_with_integer_labels.html#optax.losses.softmax_cross_entropy_with_integer_labels) loss function
+- [flax.nnx.Optimizer](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/training/optimizer.html#flax.nnx.optimizer.Optimizer) optimizer class
+- [flax.nnx.jit](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/transforms.html#flax.nnx.jit) and [flax.nnx.value_and_grad](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/transforms.html#flax.nnx.value_and_grad) transformation functions
+- [flax.nnx.MultiMetric](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/training/metrics.html) metric class
+- [flax.nnx.metrics.Average](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/training/metrics.html#flax.nnx.metrics.Average) and [flax.nnx.metrics.Accuracy](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/training/metrics.html#flax.nnx.metrics.Accuracy) metrics
+
+:::

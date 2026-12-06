@@ -86,14 +86,15 @@ load -> proc -> nn -> opt -> train -> cp [dir=none]
 Packages necessary for this section:
 
 ```{python}
-# to get information about a dataset before downloading it
-from datasets import load_dataset_builder
-
-# to load dataset from Hugging Face Hub
-from datasets import load_dataset
-
 # to display a few samples
 import matplotlib.pyplot as plt
+
+# for array manipulation
+import numpy as np
+
+# to get information about a dataset before downloading it
+# to load dataset from Hugging Face Hub
+from datasets import load_dataset, load_dataset_builder
 ```
 
 ## Choosing a library
@@ -143,31 +144,32 @@ ds_builder.info.features
 We will only use the first 5 classes of food (instead of 101) to test our code. To prevent us from all downloading the data (by default in `~/.cache/huggingface`), we will use a joint cache directory at `/project/def-sponsor00/data`.
 
 ```{.python}
+train_size = 5 * 750
+val_size = 5 * 250
+
+train_dataset = load_dataset(
+    "ethz/food101",
+    split=f"train[:{train_size}]",
+    cache_dir="/project/def-sponsor00/data",
+)
+
+val_dataset = load_dataset(
+    "ethz/food101",
+    split=f"validation[:{val_size}]",
+    cache_dir="/project/def-sponsor00/data",
+)
+```
+
+```{python}
+#| echo: false
 #| output: false
 
 train_size = 5 * 750
 val_size = 5 * 250
 
-train_dataset = load_dataset("ethz/food101",
-                             split=f"train[:{train_size}]",
-                             cache_dir="/project/def-sponsor00/data")
+train_dataset = load_dataset("ethz/food101", split=f"train[:{train_size}]")
 
-val_dataset = load_dataset("ethz/food101",
-                           split=f"validation[:{val_size}]",
-                           cache_dir="/project/def-sponsor00/data")
-```
-
-```{python}
-#| echo: false
-
-train_size = 5 * 750
-val_size = 5 * 250
-
-train_dataset = load_dataset("ethz/food101",
-                             split=f"train[:{train_size}]")
-
-val_dataset = load_dataset("ethz/food101",
-                           split=f"validation[:{val_size}]")
+val_dataset = load_dataset("ethz/food101", split=f"validation[:{val_size}]")
 ```
 
 ## Explore data
@@ -180,7 +182,7 @@ print("Validation set size:", len(val_dataset))
 print("Training set shape:", train_dataset.shape)
 print("Validation set shape:", val_dataset.shape)
 print("First item of training set:", train_dataset[0])
-print("Firt image of training set:", train_dataset[0]["image"])
+print("First image of training set:", train_dataset[0]["image"])
 print("First label of training set:", train_dataset[0]["label"])
 ```
 
@@ -215,7 +217,9 @@ print(inv_labels_mapping)
 And a mapping of the names:
 
 ```{python}
-names_map={k: train_dataset.features["label"].names[v] for k, v in inv_labels_mapping.items()}
+names_map = {
+    k: train_dataset.features["label"].names[v] for k, v in inv_labels_mapping.items()
+}
 print(names_map)
 ```
 
@@ -231,7 +235,7 @@ Here is a function to display some samples (their images, label, and food type):
 def display_datapoints(*datapoints, tag="", names_map=None):
     num_samples = len(datapoints)
 
-    fig, axs = plt.subplots(1, num_samples, figsize=(8.5, 9))
+    _, axs = plt.subplots(1, num_samples, figsize=(8.5, 9))
 
     for i, datapoint in enumerate(datapoints):
         if isinstance(datapoint, dict):
@@ -239,18 +243,14 @@ def display_datapoints(*datapoints, tag="", names_map=None):
         else:
             img, label = datapoint
 
-        if hasattr(img, "dtype") and img.dtype in (np.float32, ):
-            img = (
-                (img - img.min()) / (img.max() - img.min()) * 255.0
-            ).astype(np.uint8)
+        if hasattr(img, "dtype") and img.dtype in (np.float32,):
+            img = ((img - img.min()) / (img.max() - img.min()) * 255.0).astype(np.uint8)
 
         label_str = f" ({names_map[label]})" if names_map is not None else ""
         axs[i].set_title(
-            f"{tag}\nLabel: {label}{label_str}",
-            fontsize=9,
-            linespacing=1.5
+            f"{tag}\nLabel: {label}{label_str}", fontsize=9, linespacing=1.5
         )
-        axs[i].axis('off')
+        axs[i].axis("off")
         axs[i].imshow(img)
 ```
 

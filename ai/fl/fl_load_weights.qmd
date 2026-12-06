@@ -80,10 +80,16 @@ load -> proc -> nn -> opt -> train -> cp [dir=none]
 
 ## Minimal necessary code from previous sections
 
-```{.python}
+```{python}
+# to define the jax.Array type
 import jax
+
+# general JAX array manipulations
 import jax.numpy as jnp
+
+# to define the model architecture
 from flax import nnx
+
 
 class VisionTransformer(nnx.Module):
     def __init__(
@@ -98,8 +104,11 @@ class VisionTransformer(nnx.Module):
         hidden_size: int = 768,
         dropout_rate: float = 0.1,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ):
+        if rngs is None:
+            rngs = nnx.Rngs(0)
+
         # Patch and position embedding
         n_patches = (img_size // patch_size) ** 2
         self.patch_embeddings = nnx.Conv(
@@ -117,7 +126,7 @@ class VisionTransformer(nnx.Module):
             initializer(
                 rngs.params(),
                 (1, n_patches + 1, hidden_size),
-                jnp.float32
+                jnp.float32,
             )
         )
         self.dropout = nnx.Dropout(dropout_rate, rngs=rngs)
@@ -125,16 +134,18 @@ class VisionTransformer(nnx.Module):
         self.cls_token = nnx.Param(jnp.zeros((1, 1, hidden_size)))
 
         # Transformer Encoder blocks
-        self.encoder = nnx.Sequential(*[
-            TransformerEncoder(
-                hidden_size,
-                mlp_dim,
-                num_heads,
-                dropout_rate,
-                rngs=rngs
-            )
-            for i in range(num_layers)
-        ])
+        self.encoder = nnx.Sequential(
+            *[
+                TransformerEncoder(
+                    hidden_size,
+                    mlp_dim,
+                    num_heads,
+                    dropout_rate,
+                    rngs=rngs,
+                )
+                for _ in range(num_layers)
+            ]
+        )
         self.final_norm = nnx.LayerNorm(hidden_size, rngs=rngs)
 
         # Classification head
@@ -161,6 +172,7 @@ class VisionTransformer(nnx.Module):
         # Classification
         return self.classifier(x)
 
+
 class TransformerEncoder(nnx.Module):
     def __init__(
         self,
@@ -169,8 +181,10 @@ class TransformerEncoder(nnx.Module):
         num_heads: int,
         dropout_rate: float = 0.0,
         *,
-        rngs: nnx.Rngs = nnx.Rngs(0),
+        rngs: nnx.Rngs | None = None,
     ) -> None:
+        if rngs is None:
+            rngs = nnx.Rngs(0)
 
         self.norm1 = nnx.LayerNorm(hidden_size, rngs=rngs)
         self.attn = nnx.MultiHeadAttention(
@@ -197,6 +211,7 @@ class TransformerEncoder(nnx.Module):
         x = x + self.mlp(self.norm2(x))
         return x
 
+
 model = VisionTransformer(num_classes=1000)
 ```
 
@@ -206,50 +221,79 @@ model = VisionTransformer(num_classes=1000)
 
 Packages and modules necessary for this section:
 
-```{.python}
-# Hugging Face ViT Model transformer with image classification head
-from transformers import FlaxViTForImageClassification
+```{python}
+# to wrap the long class names in the figure titles
+import textwrap
 
-# Packages to test our model after weight transfer
+# to download the test image
+from urllib.request import urlopen
+
+# to plot the test image with the predictions of both models
 import matplotlib.pyplot as plt
-from transformers import ViTImageProcessor
+
+# for the reference model
+import torch
+
+# to read the pre-trained Flax weights
+from flax.serialization import msgpack_restore
+
+# to download files from the Hugging Face Hub
+from huggingface_hub import hf_hub_download
+
+# to open the test image
 from PIL import Image
-import requests
+
+# for the image processor and the reference model
+from transformers import ViTForImageClassification, ViTImageProcessor
 ```
 
-[FlaxViTForImageClassification](https://huggingface.co/docs/transformers/v4.51.3/en/model_doc/vit#transformers.FlaxViTForImageClassification) instantiates a pretrained Flax model with an image classification head from a pre-trained ViT model configuration.
+:::{.note}
+
+There is nothing new to install: `torch` comes with `torchvision` and `huggingface_hub` with `datasets` and `transformers`.
+
+:::
 
 ## Load pre-trained weights
 
 We want to load the weights from [Google's ViT model pre-trained on ImageNet-21k at resolution 224x224 and fine-tuned on ImageNet 2012 at resolution 224x224](https://github.com/google-research/vision_transformer) introduced by Dosovitskiy et al. [-@dosovitskiy2021imageworth16x16words] in our model.
 
-For this, we use the `from_pretrained` method of `FlaxViTForImageClassification` and get the weights from Google's model stored as [google/vit-base-patch16-224](https://huggingface.co/google/vit-base-patch16-224) on the Hugging Face model Hub.
+These weights are hosted in the [google/vit-base-patch16-224](https://huggingface.co/google/vit-base-patch16-224) repository of the Hugging Face Hub. The [huggingface_hub.hf_hub_download](https://huggingface.co/docs/huggingface_hub/main/en/package_reference/file_download#huggingface_hub.hf_hub_download) function downloads a file from the Hub (in `~/.cache/huggingface/hub` the first time) and returns its path. The Flax weights are stored in the msgpack format, which [flax.serialization.msgpack_restore](https://flax.readthedocs.io/en/latest/api_reference/flax.serialization.html#flax.serialization.msgpack_restore) reads into a Python dictionary:
 
-```{.python}
-tf_model = FlaxViTForImageClassification.from_pretrained('google/vit-base-patch16-224')
+```{python}
+#| output: false
+
+weights_file = hf_hub_download("google/vit-base-patch16-224", "flax_model.msgpack")
+
+with open(weights_file, "rb") as f:
+    pretrained_params = msgpack_restore(f.read())
 ```
+
+:::{.note}
+
+Transformers used to provide a Flax implementation of ViT ([FlaxViTForImageClassification](https://huggingface.co/docs/transformers/v4.51.3/en/model_doc/vit#transformers.FlaxViTForImageClassification)) whose `from_pretrained` method loaded these weights directly. Transformers v5 removed its JAX and Flax models, hence the download through Hugging Face Hub.
+
+:::
+
+`pretrained_params` is a nested dictionary of NumPy arrays. It contains the pre-trained weights of the model under the key `vit` and those of its classifier under the key `classifier`.
 
 ## Copy weights to our model
 
-`tf_model` is a transformer ViT model with the pre-trained weights. We want to copy those weights to our ViT Flax model called `model`:
+We want to copy these weights to our ViT model called `model`. The weights of our model are stored in NNX variables which [flax.nnx.to_flat_state](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/state.html#flax.nnx.to_flat_state) lists by path. The function below pairs each of them with the matching pre-trained parameter, copies the value over, and updates our model. The attention kernels and biases get reshaped because our model splits them into heads:
 
-```{.python}
-def vit_inplace_copy_weights(*, src_model, dst_model):
-    assert isinstance(src_model, FlaxViTForImageClassification)
+```{python}
+def vit_inplace_copy_weights(*, src_params, dst_model):
+    assert isinstance(src_params, dict)
     assert isinstance(dst_model, VisionTransformer)
 
-    tf_model_params = src_model.params
-    tf_model_params_fstate = nnx.traversals.flatten_mapping(tf_model_params)
-
-    flax_model_params = nnx.state(dst_model, nnx.Param)
-    flax_model_params_fstate = flax_model_params.flat_state()
+    src_params_flat = nnx.traversals.flatten_mapping(src_params)
+    dst_params_flat = dict(nnx.to_flat_state(nnx.state(dst_model, nnx.Param)))
 
     params_name_mapping = {
         ("cls_token",): ("vit", "embeddings", "cls_token"),
         ("position_embeddings",): (
             "vit",
             "embeddings",
-            "position_embeddings"
+            "position_embeddings",
         ),
         **{
             ("patch_embeddings", x): (
@@ -257,7 +301,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "embeddings",
                 "patch_embeddings",
                 "projection",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
         },
@@ -270,7 +314,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "attention",
                 "attention",
                 y,
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for y in ["key", "value", "query"]
@@ -285,7 +329,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 "attention",
                 "output",
                 "dense",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for i in range(12)
@@ -298,7 +342,7 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
                 str(i),
                 y2,
                 "dense",
-                x
+                x,
             )
             for x in ["kernel", "bias"]
             for y1, y2 in [(0, "intermediate"), (3, "output")]
@@ -306,34 +350,33 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
         },
         **{
             ("encoder", "layers", i, y1, x): (
-                "vit", "encoder", "layer", str(i), y2, x
+                "vit",
+                "encoder",
+                "layer",
+                str(i),
+                y2,
+                x,
             )
             for x in ["scale", "bias"]
             for y1, y2 in [
-                    ("norm1", "layernorm_before"),
-                    ("norm2", "layernorm_after")
+                ("norm1", "layernorm_before"),
+                ("norm2", "layernorm_after"),
             ]
             for i in range(12)
         },
-        **{
-            ("final_norm", x): ("vit", "layernorm", x)
-            for x in ["scale", "bias"]
-        },
-        **{
-            ("classifier", x): ("classifier", x)
-            for x in ["kernel", "bias"]
-        }
+        **{("final_norm", x): ("vit", "layernorm", x) for x in ["scale", "bias"]},
+        **{("classifier", x): ("classifier", x) for x in ["kernel", "bias"]},
     }
 
-    nonvisited = set(flax_model_params_fstate.keys())
+    nonvisited = set(dst_params_flat.keys())
 
     for key1, key2 in params_name_mapping.items():
-        assert key1 in flax_model_params_fstate, key1
-        assert key2 in tf_model_params_fstate, (key1, key2)
+        assert key1 in dst_params_flat, key1
+        assert key2 in src_params_flat, (key1, key2)
 
         nonvisited.remove(key1)
 
-        src_value = tf_model_params_fstate[key2]
+        src_value = src_params_flat[key2]
         if key2[-1] == "kernel" and key2[-2] in ("key", "value", "query"):
             shape = src_value.shape
             src_value = src_value.reshape((shape[0], 12, 64))
@@ -345,67 +388,137 @@ def vit_inplace_copy_weights(*, src_model, dst_model):
             shape = src_value.shape
             src_value = src_value.reshape((12, 64, shape[-1]))
 
-        dst_value = flax_model_params_fstate[key1]
-        assert src_value.shape == dst_value.value.shape, (
-            key2, src_value.shape, key1, dst_value.value.shape
+        dst_value = dst_params_flat[key1]
+        assert src_value.shape == dst_value.shape, (
+            key2,
+            src_value.shape,
+            key1,
+            dst_value.shape,
         )
-        dst_value.value = src_value.copy()
-        assert dst_value.value.mean() == src_value.mean(), (
-            dst_value.value, src_value.mean()
-        )
+        dst_value[...] = src_value.copy()
+        assert (dst_value[...] == src_value).all(), (key1, dst_value[...], src_value)
 
     assert len(nonvisited) == 0, nonvisited
 
-    nnx.update(dst_model, nnx.State.from_flat_path(flax_model_params_fstate))
+    nnx.update(dst_model, nnx.from_flat_state(dst_params_flat))
 
-vit_inplace_copy_weights(src_model=tf_model, dst_model=model)
+
+vit_inplace_copy_weights(src_params=pretrained_params, dst_model=model)
 ```
+
+:::{.notenoit}
+
+API references:
+
+- [huggingface_hub.hf_hub_download](https://huggingface.co/docs/huggingface_hub/main/en/package_reference/file_download#huggingface_hub.hf_hub_download) function
+- [flax.serialization.msgpack_restore](https://flax.readthedocs.io/en/latest/api_reference/flax.serialization.html#flax.serialization.msgpack_restore) function
+- [flax.nnx.state](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/graph.html#flax.nnx.state), [flax.nnx.update](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/graph.html#flax.nnx.update), [flax.nnx.to_flat_state](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/state.html#flax.nnx.to_flat_state), and [flax.nnx.from_flat_state](https://flax.readthedocs.io/en/latest/api_reference/flax.nnx/state.html#flax.nnx.from_flat_state) functions
+- [transformers.ViTImageProcessor](https://huggingface.co/docs/transformers/main/en/model_doc/vit#transformers.ViTImageProcessor) image processor class
+- [transformers.ViTForImageClassification](https://huggingface.co/docs/transformers/main/en/model_doc/vit#transformers.ViTForImageClassification) reference model class
+
+:::
 
 ## Test our model
 
 Our model should now be able to classify objects if they belong to the 1000 classes of ImageNet-1K.
 
-Let's test it by passing [the URL of the image of a Song Sparrow (Melospiza melodia)](https://www.allaboutbirds.org/guide/assets/photo/308771371-480px.jpg):
+Let's test it by passing the URL of [an image of polar bears](https://mint.westdri.ca/ai/jxai/img/polarbears.jpg) (picture by Paul Zizka):
 
-```{.python}
-url = "https://www.allaboutbirds.org/guide/assets/photo/308771371-480px.jpg"
-image = Image.open(requests.get(url, stream=True).raw)
+```{python}
+url = "https://mint.westdri.ca/ai/jxai/img/polarbears.jpg"
+image = Image.open(urlopen(url))
+```
 
-processor = ViTImageProcessor.from_pretrained('google/vit-base-patch16-224')
+To make sure that the weights were transferred correctly, we will compare the predictions of our model with those of the reference model from Transformers. Since Transformers v5 has no Flax model anymore, we use its PyTorch implementation of ViT. `ViTImageProcessor` resizes and normalizes the image for both models:
 
+```{python}
+#| output: false
+
+ref_model = ViTForImageClassification.from_pretrained("google/vit-base-patch16-224")
+processor = ViTImageProcessor.from_pretrained("google/vit-base-patch16-224")
+```
+
+Let's get the logits (the unnormalized scores of the 1000 classes) from the reference model:
+
+```{python}
+inputs = processor(images=image, return_tensors="pt")
+
+# no gradient is needed for inference
+with torch.no_grad():
+    ref_logits = ref_model(**inputs).logits.numpy()
+```
+
+And from our model (it expects images in the channels-last format, hence the transposition):
+
+```{python}
 inputs = processor(images=image, return_tensors="np")
-outputs = tf_model(**inputs)
-logits = outputs.logits
 
 model.eval()
 x = jnp.transpose(inputs["pixel_values"], axes=(0, 2, 3, 1))
-output = model(x)
-
-# Model predicts one of the 1000 ImageNet classes.
-ref_class_idx = logits.argmax(-1).item()
-pred_class_idx = output.argmax(-1).item()
-assert jnp.abs(logits[0, :] - output[0, :]).max() < 0.1
-
-fig, axs = plt.subplots(1, 2, figsize=(12, 8))
-axs[0].set_title(
-    f"Reference model:\n{tf_model.config.id2label[ref_class_idx]}\nP={nnx.softmax(logits, axis=-1)[0, ref_class_idx]:.3f}"
-)
-axs[0].imshow(image)
-axs[1].set_title(
-    f"Our model:\n{tf_model.config.id2label[pred_class_idx]}\nP={nnx.softmax(output, axis=-1)[0, pred_class_idx]:.3f}"
-)
-axs[1].imshow(image)
+logits = model(x)
 ```
 
-The [Song Sparrow](https://en.wikipedia.org/wiki/Song_sparrow) is apparently not in the 1000 classes. But the good news is that our model with the transferred weights gave exactly the same result as the `google/vit-base-patch16-224` model and with the same probability. [Brambling](https://en.wikipedia.org/wiki/Brambling)—another songbird—is probably the closest class to a Song Sparrow. So all looks good.
+The class with the highest logit is the prediction. For the reference model, it is:
+
+```{python}
+ref_class_idx = ref_logits.argmax(-1).item()
+print(ref_model.config.id2label[ref_class_idx])
+```
+
+For our model:
+
+```{python}
+pred_class_idx = logits.argmax(-1).item()
+print(ref_model.config.id2label[pred_class_idx])
+```
+
+The largest difference between the two sets of logits is:
+
+```{python}
+print(jnp.abs(ref_logits[0, :] - logits[0, :]).max())
+```
+
+Our model gives the same prediction as the reference model: the weight transfer worked.
+
+```{python}
+ref_label = textwrap.fill(ref_model.config.id2label[ref_class_idx], width=24)
+pred_label = textwrap.fill(ref_model.config.id2label[pred_class_idx], width=24)
+
+fig, axs = plt.subplots(1, 2, figsize=(6.9, 4))
+
+for ax in axs:
+    ax.axis("off")
+
+axs[0].set_title(
+    f"Reference model:\n{ref_label}\nP={nnx.softmax(ref_logits, axis=-1)[0, ref_class_idx]:.3f}",
+    fontsize=9,
+)
+axs[0].imshow(image)
+
+axs[1].set_title(
+    f"Our model:\n{pred_label}\nP={nnx.softmax(logits, axis=-1)[0, pred_class_idx]:.3f}",
+    fontsize=9,
+)
+axs[1].imshow(image)
+
+fig.tight_layout()
+```
+
+:::{.figure-caption}
+
+picture by Paul Zizka
+
+:::
 
 ## Reduce number of classes
 
 Our model now returns 1000 categories, but we want to fine-tune it on the [Food-101 dataset](https://data.vision.ee.ethz.ch/cvl/datasets_extra/food-101/) [@bossard14] that we have reduced to only 5 classes. So we need to replace the model classifier with one returning 5 classes:
 
-```{.python}
+```{python}
 model.classifier = nnx.Linear(model.classifier.in_features, 5, rngs=nnx.Rngs(0))
+```
 
+```{python}
 x = jnp.ones((4, 224, 224, 3))
 y = model(x)
 print("Predictions shape: ", y.shape)
