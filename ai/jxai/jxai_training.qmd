@@ -821,6 +821,25 @@ for epoch in range(num_epochs):
 
 ... and debug as needed.
 
+Here is what I got (the first epoch takes longer because this is when the functions get compiled):
+
+```
+[train] epoch: 1/3, [3/3], loss=6.23 [00:15<00:00]
+[val] epoch: 1/3
+- total loss: 6.5104
+- Accuracy: 0.0000
+[train] epoch: 2/3, [3/3], loss=6.78 [00:02<00:00]
+[val] epoch: 2/3
+- total loss: 6.4941
+- Accuracy: 0.0000
+[train] epoch: 3/3, [3/3], loss=6.62 [00:02<00:00]
+[val] epoch: 3/3
+- total loss: 6.4576
+- Accuracy: 0.0000
+```
+
+The accuracy is 0: 9 batches of 8 images are far from enough to train a model. What matters is that everything ran and that the 3 checkpoints were created.
+
 Once you are sure that the code runs and your checkpoints are being created as planned, restart your kernel and run all the cells again, without the changes above: the test run has trained the model a little, filled the metrics histories, and saved checkpoints at steps 0, 1, and 2, which the real run would refuse to overwrite.
 
 ## Training loop
@@ -839,21 +858,23 @@ for epoch in range(num_epochs):
 ```
 
 ```
-[train] epoch: 1/3, [2991/2991], loss=0.392 [37:37<00:00]
+[train] epoch: 1/3, [2991/2991], loss=0.31 [34:19<00:00]
 [val] epoch: 1/3
-- total loss: nan
-- Accuracy: 0.8144
-[train] epoch: 2/3, [2991/2991], loss=0.225 [39:31<00:00]
+- total loss: 0.6049
+- Accuracy: 0.8191
+[train] epoch: 2/3, [2991/2991], loss=0.388 [30:48<00:00]
 [val] epoch: 2/3
-- total loss: nan
-- Accuracy: 0.8545
-[train] epoch: 3/3, [2991/2991], loss=0.224 [40:11<00:00]
+- total loss: 0.4428
+- Accuracy: 0.8620
+[train] epoch: 3/3, [2991/2991], loss=0.238 [30:42<00:00]
 [val] epoch: 3/3
-- total loss: nan
-- Accuracy: 0.8666
+- total loss: 0.4049
+- Accuracy: 0.8736
 ```
 
-On my laptop with a dedicated GPU (Nvidia GeForce RTX 2060), each epoch takes about 40 min. On a desktop with a more powerful GPU, training takes about 10 min per epoch.
+On my laptop with a dedicated GPU (Nvidia GeForce RTX 2060 Max-Q with 6 GB of memory), each epoch takes about 35 min (a little over 30 min of training and about 4 min of evaluation). On a desktop with a more powerful GPU, training takes about 10 min per epoch.
+
+This run used a batch size of 8 instead of the 32 we set earlier (see the exercise below): there are then 2991 steps per epoch.
 
 :::{.exo}
 
@@ -866,7 +887,7 @@ Your turn:
 Initially I ran into an [out of memory (OOM)](https://en.wikipedia.org/wiki/Out_of_memory) problem running this code on my machine:
 
 ```
-ValueError: RESOURCE_EXHAUSTED: Out of memory while trying to allocate 77463552 bytes.
+jax.errors.JaxRuntimeError: RESOURCE_EXHAUSTED: Out of memory while trying to allocate 5.50GiB with allocator GPU_0_bfc on device 0. [executable_name='jit_train_step'] [tf-allocator-allocation-error='']
 ```
 
 What were my options at that point?
@@ -881,7 +902,7 @@ One option of course is to get more hardware to have access to more [VRAM](https
 
 We mentioned the solution [in an earlier section](jxai_dataloader.qmd#transformations): reduce the batch size. Do so by dividing it by 2 until you stop running out of memory.
 
-In my case, I tried to go from 32 to 16 and still ran out of memory, then I tried with a batch size of 8 and it worked.
+In my case, I tried to go from 32 to 16 and still ran out of memory (XLA reports that it cannot reduce the memory used by a training step below about 4.7 GiB and my GPU only has 6 GB), then I tried with a batch size of 8 and it worked.
 
 So in the code above I replaced:
 
@@ -916,11 +937,23 @@ with open("eval_metrics.pkl", "rb") as f:
 Evolution of the training loss:
 
 ```{python}
-plt.plot(train_metrics_history["train_loss"], label="Loss value during the training")
+losses = train_metrics_history["train_loss"]
+
+# Each point is the loss on a single batch of 8 images: a moving average shows the trend
+window = 200
+moving_average = np.convolve(losses, np.ones(window) / window, mode="valid")
+
+plt.plot(losses, lw=0.5, alpha=0.5, label="Loss value during the training")
+plt.plot(
+    np.arange(len(moving_average)) + (window - 1) / 2,
+    moving_average,
+    label=f"Moving average over {window} steps",
+)
+plt.xlabel("Training steps")
 plt.legend()
 ```
 
-The loss decreased in a very jagged fashion due to my small batch size. With more memory and a bigger batch size, the descent would have been smoother. To get a smoother descent with such small batches, I could have increased the momentum or calculated the metrics for several batches before passing them to the next step.
+Each point of the jagged curve is the loss on a single batch of 8 images, and that loss varies a lot from one batch to the next (with a bigger batch size, the curve would be smoother). The moving average tells the actual story: the loss plunges at the beginning of the first epoch, then keeps decreasing more slowly, from 0.67 at the end of the first epoch to 0.42 and 0.29 at the end of the next two.
 
 Evolution of validation loss and accuracy:
 
@@ -932,7 +965,7 @@ axs[1].set_title("Accuracy on validation set")
 axs[1].plot(eval_metrics_history["val_accuracy"])
 ```
 
-
+After the first epoch, the model already classifies 82% of the validation images correctly and the next 2 epochs bring this to 87%, among 405 species. The validation loss is still decreasing at the end of the third epoch: training longer would probably improve the results a little more.
 
 You can also use [TensorBoard](https://github.com/tensorflow/tensorboard) for this or—even better—experiment tracking tools such as [MLflow](/ai/mlops/wb_mlflow.qmd) that will allow you to compare various training experiments.
 
@@ -942,7 +975,11 @@ You can also use [TensorBoard](https://github.com/tensorflow/tensorboard) for th
 
 :::
 
+:::{.note}
 
+In my first run of this training, the validation loss was `nan` at every epoch while the accuracy looked perfectly fine. The culprit was the labels: they started at 1 (Polars ranks start at 1) while our model has 405 output neurons, indexed from 0 to 404. The loss of every image of the last species was thus `nan`, which propagated to the average loss of any batch containing one. The gradients stayed finite, so the training went on, but that species could never be predicted correctly. The labels are now created correctly in [the metadata section](jxai_metadata.qmd#create-species-mapping).
+
+:::
 
 ## Test a few samples
 
@@ -1011,7 +1048,9 @@ fig.tight_layout()
 plt.savefig("img/sample_tests.png", dpi=300, bbox_inches="tight")
 ```
 
-<!-- ![](img/sample_tests.png) -->
+![](img/sample_tests.png)
+
+The 4 birds are classified correctly, 3 of them with a probability of 0.97 or more.
 
 
 
@@ -1057,3 +1096,5 @@ preds = restored_model(test_images)
 probas = nnx.softmax(preds, axis=1)
 pred_labels = probas.argmax(axis=1)
 ```
+
+The restored model gives the same predictions as `model` on these 4 images: the checkpoint was restored correctly.
