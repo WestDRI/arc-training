@@ -16,7 +16,7 @@ Key to deep learning is data augmentation. This section explains what it is and 
 ## Minimal necessary code from previous sections
 
 ```{.python}
-base_dir = '<path-of-the-nabirds-dir>'
+base_dir = "<path-of-the-nabirds-dir>"
 ```
 
 :::{.notenoit}
@@ -24,7 +24,7 @@ base_dir = '<path-of-the-nabirds-dir>'
 To be replaced by actual path: in our training cluster, the `base_dir` is at `/project/def-sponsor00/nabirds`:
 
 ```{.python}
-base_dir = '/project/def-sponsor00/nabirds'
+base_dir = "/project/def-sponsor00/nabirds"
 ```
 
 :::
@@ -32,20 +32,19 @@ base_dir = '/project/def-sponsor00/nabirds'
 ```{python}
 #| echo: false
 
-base_dir = 'nabirds'
+base_dir = "nabirds"
 ```
 
 ```{python}
 import os
-import polars as pl
+
 import imageio.v3 as iio
-import grain.python as grain
+import polars as pl
 
-
-metadata = pl.read_parquet('metadata.parquet')
-metadata_train = metadata.filter(pl.col('is_training_img') == 1)
-metadata_val = metadata.filter(pl.col('is_training_img') == 0)
-cleaned_img_dir = os.path.join(base_dir, 'cleaned_images')
+metadata = pl.read_parquet("metadata.parquet")
+metadata_train = metadata.filter(pl.col("is_training_img") == 1)
+metadata_val = metadata.filter(pl.col("is_training_img") == 0)
+cleaned_img_dir = os.path.join(base_dir, "cleaned_images")
 
 
 class NABirdsDataset:
@@ -59,17 +58,17 @@ class NABirdsDataset:
         return len(self.metadata)
 
     def __getitem__(self, idx):
-        path = os.path.join(self.data_dir, self.metadata.get_column('path')[idx])
+        path = os.path.join(self.data_dir, self.metadata.get_column("path")[idx])
         img = iio.imread(path)
-        species_name = self.metadata.get_column('species_name')[idx]
-        species_id = self.metadata.get_column('species_id')[idx]
-        photographer = self.metadata.get_column('photographer')[idx]
+        species_name = self.metadata.get_column("species_name")[idx]
+        species_id = self.metadata.get_column("species_id")[idx]
+        photographer = self.metadata.get_column("photographer")[idx]
 
         return {
-            'img': img,
-            'species_name': species_name,
-            'species_id': species_id,
-            'photographer': photographer,
+            "img": img,
+            "species_name": species_name,
+            "species_id": species_id,
+            "photographer": photographer,
         }
 
 
@@ -94,7 +93,7 @@ Xu *et al.* performed a comprehensive survey of image augmentation techniques fo
 Data augmentation being such a classic technique, many libraries offer sets of augmentation tools. Among the very popular, we can list:
 
 - [AlbumentationsX](https://github.com/albumentations-team/AlbumentationsX),
-- [Torchvision transforms](https://docs.pytorch.org/vision/0.8/transforms.html),
+- [Torchvision transforms](https://docs.pytorch.org/vision/stable/transforms.html),
 - [skimage.transform](https://scikit-image.org/docs/stable/api/skimage.transform.html) from [scikit-image](https://github.com/scikit-image/scikit-image).
 
 There are others.
@@ -170,14 +169,32 @@ None of this applies to our example.
 
 Never set augmentation parameters blindly. Visualize some tests to ensure the data you are using to train is still reasonable (and to make sure that you aren't messing something up and getting totally absurd results!).
 
-Let's test various gamma values on the first 4 images in the training set:
+Packages and modules necessary for this section:
 
 ```{python}
+# for the image augmentation functions
+# to wrap the long photographer names in the figure titles
+import textwrap
+
 import dm_pix as pix
-import numpy as np
-import matplotlib.pyplot as plt
+
+# for the transformations of the DataLoader
+import grain.python as grain
+
+# for JAX arrays
 import jax.numpy as jnp
+
+# to display images
+import matplotlib.pyplot as plt
+
+# for arrays
+import numpy as np
+
+# to create and split the pseudorandom keys used by the random transformations
+from jax import random
 ```
+
+Let's test various gamma values on the first 4 images in the training set:
 
 Let's write a helper function that applies PIX deterministic [adjust_gamma](https://dm-pix.readthedocs.io/en/latest/api.html#adjust-gamma) function to a JAX array image, then convert it to an RGB image that we can display:
 
@@ -187,11 +204,8 @@ def apply_gamma(img, gamma):
     Apply gamma transformation to a JAX array image
     then turn it back into an RGB image for display.
     """
-    new_img = pix.adjust_gamma(
-        image=img,
-        gamma=gamma
-    )
-    rgb_img = (new_img * 255.0).astype(np.uint8)
+    new_img = pix.adjust_gamma(image=img, gamma=gamma)
+    rgb_img = np.asarray(new_img * 255.0, dtype=np.uint8)
     gamma = round(gamma, 1)
     return rgb_img, gamma
 ```
@@ -206,21 +220,22 @@ def show_tests(img, gamma_range):
     (apply gamma then turn back to RGB image),
     plot the RGB image.
     """
-    jnp_img = jnp.array(img, dtype=jnp.float32) / 255.
+    jnp_img = jnp.array(img, dtype=jnp.float32) / 255.0
     pics = []
     gammas = []
 
-    for i in gamma_range:
-        pics.append(apply_gamma(jnp_img, i)[0])
-        gammas.append(apply_gamma(jnp_img, i)[1])
+    for gamma in gamma_range:
+        rgb_img, gamma = apply_gamma(jnp_img, gamma)
+        pics.append(rgb_img)
+        gammas.append(gamma)
 
     fig, axes = plt.subplots(3, 4, figsize=(7.1, 6))
     axes = axes.flatten()
 
     for i, ax in enumerate(axes):
         ax.imshow(pics[i])
-        ax.axis('off')
-        ax.set_title(f'Gamma = {gammas[i]}', fontsize=9)
+        ax.axis("off")
+        ax.set_title(f"Gamma = {gammas[i]}", fontsize=9)
     plt.tight_layout()
     plt.show()
 ```
@@ -228,25 +243,25 @@ def show_tests(img, gamma_range):
 Now we can apply it to a few images to get an idea of the effect and ensure nothing weird is going on. This will help us catch a coding mistake that could ruin the whole training process:
 
 ```{python}
-show_tests(nabirds_train[0]['img'], np.linspace(0.1, 3, 12))
+show_tests(nabirds_train[0]["img"], np.linspace(0.1, 3, 12))
 ```
 
 0.6 to 1.2 seem ok.
 
 ```{python}
-show_tests(nabirds_train[1]['img'], np.linspace(0.1, 3, 12))
+show_tests(nabirds_train[1]["img"], np.linspace(0.1, 3, 12))
 ```
 
 0.6 to 2.2 seem reasonable for this image.
 
 ```{python}
-show_tests(nabirds_train[2]['img'], np.linspace(0.1, 3, 12))
+show_tests(nabirds_train[2]["img"], np.linspace(0.1, 3, 12))
 ```
 
 0.6 to 2.2 seem ok for this one.
 
 ```{python}
-show_tests(nabirds_train[3]['img'], np.linspace(0.1, 3, 12))
+show_tests(nabirds_train[3]["img"], np.linspace(0.1, 3, 12))
 ```
 
 0.6 to 1.4 seem reasonable here.
@@ -272,7 +287,7 @@ Before anything else, we need to normalize our images.
 Our images are currently stored as NumPy arrays of type integers ranging from 0 to 255 (the values of the pixels):
 
 ```{python}
-print(nabirds_train[0]['img'].dtype)
+print(nabirds_train[0]["img"].dtype)
 ```
 
 It is a classic normalization technique to divide these pixel values by 255 to bring them in the 0-1 range. This improves performance and stability in training.
@@ -284,17 +299,15 @@ In our case, we have to do it because the ViT model that we will eventually use 
 Let's create a first transformation that does exactly that:
 
 ```{python}
-import numpy as np
-
 class Normalize(grain.MapTransform):
     def map(self, element):
-        img = element['img']
+        img = element["img"]
         # Image preprocessing matches the one of pretrained ViT
         mean = np.array([0.5, 0.5, 0.5], dtype=np.float32)
         std = np.array([0.5, 0.5, 0.5], dtype=np.float32)
         img = img.astype(np.float32) / 255.0
         img_norm = (img - mean) / std
-        element['img'] = img_norm
+        element["img"] = img_norm
         return element
 ```
 
@@ -307,20 +320,19 @@ Torchvision comes with many transformations, but custom Transforms can also be w
 ```{.python}
 class NormAndCastPyTorch(object):
     """Transform class to normalize and cast images to float32."""
+
     def __call__(self, element):
-        element['img'] = np.asarray(element['img'], dtype=np.float32) / 255.0
+        element["img"] = np.asarray(element["img"], dtype=np.float32) / 255.0
         return element
 ```
 
-To combine multiple Transforms, you use [`torchvision.transforms.Compose`](https://docs.pytorch.org/vision/0.8/transforms.html#torchvision.transforms.Compose), one of the [TorchVision Transforms](https://docs.pytorch.org/vision/0.8/transforms.html) (or you can use the newer [transforms v2](https://docs.pytorch.org/vision/main/auto_examples/transforms/plot_transforms_getting_started.html)).
+To combine multiple Transforms, you use [`torchvision.transforms.Compose`](https://docs.pytorch.org/vision/stable/generated/torchvision.transforms.Compose.html#torchvision.transforms.Compose), one of the [TorchVision Transforms](https://docs.pytorch.org/vision/stable/transforms.html) (or you can use the newer [transforms v2](https://docs.pytorch.org/vision/stable/auto_examples/transforms/plot_transforms_getting_started.html)).
 
 In PyTorch, you would apply the Transforms as you instantiate your Dataset class since the Dataset class has a `transform` argument in which to pass them:
 
 ```{.python}
-nabirds_norm_train_pytorch = NABirdsDataset(
-    metadata_train,
-    os.path.join(base_dir, img_dir),
-    transform=NormAndCastPyTorch()
+nabirds_norm_train_pytorch = NABirdsDatasetPyTorch(
+    metadata_train, img_dir, transform=NormAndCastPyTorch()
 )
 ```
 
@@ -338,15 +350,16 @@ Because we apply random transformations to our data, we need to talk about [pseu
 
 JAX has a mechanism to handle pseudorandom number generation (PRNG) that solves the problems that the PRNG mechanisms used by NumPy, Julia, R, and many other languages suffer from: parallelization and vectorization.
 
-It is not based on an implicit global random state; instead, it tracks the state explicitly via a random `key` (an array with a special dtype). Random functions do not modify the key. This means that you can't reuse a key (to avoid spurious correlations). But the key is splittable into as many new keys as you want. This is what allows the parallelization and vectorization of stochasticity.
+It is not based on an implicit global random state; instead, it tracks the state explicitly via a random `key` (an array with a special dtype). Random functions do not modify the key: the same key always produces the same random numbers, so you must not reuse it (this avoids spurious correlations). But the key is splittable into as many new keys as you want. This is what allows the parallelization and vectorization of stochasticity.
 
 You start by generating a key with:
 
 ```{.python}
 from jax import random
 
-key = random.key(123)  # 123 can be replaced by any other number
-                       # reuse the same number for replicability
+# 123 can be replaced by any other number
+# (reuse the same number for replicability)
+key = random.key(123)
 ```
 
 You then split the key with:
@@ -355,7 +368,7 @@ You then split the key with:
 key, subkey = random.split(key)
 ```
 
-This uses the initial key (the argument of the `split` method), so you can't reuse it. But it creates two new keys (the two on the left of the equal sign). You can name these new keys however you want, but to ensure that we don't reuse the initial key by accident, we re-assign its name to one of the new keys.
+`split` does not modify its argument: it returns two new keys (those on the left of the equal sign), which you can name however you want. To make sure that we don't reuse the initial key by accident, we re-assign its name to one of the new keys.
 
 Now, you can use `subkey` in the next random function. And if later on you need another one, you split `key` (the new one) again in the same way.
 
@@ -367,21 +380,26 @@ key, subkey1, subkey2, subkey3 = random.split(key, num=4)
 
 :::
 
+Each random function of PIX needs a key. Each of our transformations will thus get its own key when it is created. Since a key must never be reused, the transformation then splits its key at every call: each image gets its own crop position, flip decision, contrast factor, and gamma.
+
 Random crop:
 
 ```{python}
-from jax import random
-import dm_pix as pix
-
 key = random.key(31)
-key, subkey = random.split(key)
+key, subkey1 = random.split(key)
+
 
 class RandomCrop(grain.MapTransform):
+    def __init__(self, key):
+        self.key = key
+
     def map(self, element):
-        element['img'] = pix.random_crop(
+        # A fresh subkey for each image: a key must never be reused
+        self.key, subkey = random.split(self.key)
+        element["img"] = pix.random_crop(
             key=subkey,
-            image=element['img'],
-            crop_sizes=(224, 224, 3)
+            image=element["img"],
+            crop_sizes=(224, 224, 3),
         )
         return element
 ```
@@ -389,13 +407,19 @@ class RandomCrop(grain.MapTransform):
 Random flip:
 
 ```{python}
-key, subkey = random.split(key)
+key, subkey2 = random.split(key)
+
 
 class RandomFlip(grain.MapTransform):
+    def __init__(self, key):
+        self.key = key
+
     def map(self, element):
-        element['img'] = pix.random_flip_left_right(
+        # A fresh subkey for each image: a key must never be reused
+        self.key, subkey = random.split(self.key)
+        element["img"] = pix.random_flip_left_right(
             key=subkey,
-            image=element['img']
+            image=element["img"],
         )
         return element
 ```
@@ -403,15 +427,21 @@ class RandomFlip(grain.MapTransform):
 Random contrast:
 
 ```{python}
-key, subkey = random.split(key)
+key, subkey3 = random.split(key)
+
 
 class RandomContrast(grain.MapTransform):
+    def __init__(self, key):
+        self.key = key
+
     def map(self, element):
-        element['img'] = pix.random_contrast(
+        # A fresh subkey for each image: a key must never be reused
+        self.key, subkey = random.split(self.key)
+        element["img"] = pix.random_contrast(
             key=subkey,
-            image=element['img'],
+            image=element["img"],
             lower=0.8,
-            upper=1.2
+            upper=1.2,
         )
         return element
 ```
@@ -419,22 +449,28 @@ class RandomContrast(grain.MapTransform):
 Random gamma (using the bounds we tested earlier):
 
 ```{python}
-key, subkey = random.split(key)
+key, subkey4 = random.split(key)
+
 
 class RandomGamma(grain.MapTransform):
+    def __init__(self, key):
+        self.key = key
+
     def map(self, element):
-        element['img'] = pix.random_gamma(
+        # A fresh subkey for each image: a key must never be reused
+        self.key, subkey = random.split(self.key)
+        element["img"] = pix.random_gamma(
             key=subkey,
-            image=element['img'],
+            image=element["img"],
             min_gamma=0.6,
-            max_gamma=1.2
+            max_gamma=1.2,
         )
         return element
 ```
 
 ### Pass to DataLoader
 
-We can now pass the transformations to the DataLoader. We can combine Transforms together very easily with Grain (no need of a Compose class with Grain as with Torchvision):
+We can now pass the transformations to the DataLoader, each with the key we split for it above. We can combine transformations very easily with Grain: there is no need for a `Compose` class as with Torchvision.
 
 ```{python}
 seed = 123
@@ -448,9 +484,10 @@ train_sampler = grain.IndexSampler(
     seed=seed,
     # No sharding for a single-device setup
     shard_options=grain.NoSharding(),
-    # The default (None) provides an infinite stream of data
-    # but we only want to iterate over the entire data once
-    num_epochs=1
+    # The default (None) provides an infinite stream of data in which the
+    # training set gets reshuffled at each epoch.
+    # How many batches make an epoch is decided in the training loop.
+    num_epochs=None,
 )
 
 # Train set DataLoader:
@@ -459,14 +496,24 @@ train_loader = grain.DataLoader(
     sampler=train_sampler,
     operations=[
         Normalize(),
-        RandomCrop(),
-        RandomFlip(),
-        RandomContrast(),
-        RandomGamma(),
-        grain.Batch(train_batch_size, drop_remainder=True)
-    ]
+        RandomCrop(subkey1),
+        RandomFlip(subkey2),
+        RandomContrast(subkey3),
+        RandomGamma(subkey4),
+        grain.Batch(train_batch_size, drop_remainder=True),
+    ],
 )
 ```
+
+:::{.callout-note collapse="true"}
+
+## Several worker processes
+
+Our DataLoaders do all their work in the main process (`worker_count=0`). Keep it that way with these transformations: with `worker_count > 0`, Grain would start worker processes and each of them would get its own copy of our transformations. Since all these copies would start from the same key, the random numbers would repeat across workers. On top of that, each worker would initialize its own copy of JAX and compete with the training for the GPU memory.
+
+If you ever need random transformations in worker processes, draw their random parameters from the NumPy generator that Grain passes to the `random_map()` method of `grain.RandomMapTransform` (a different one for each record) instead of from JAX keys.
+
+:::
 
 ### The importance of checks
 
@@ -481,14 +528,14 @@ train_batch = next(iter(train_loader))
 
 print(f"""
 training batch info:
-- img shape is {train_batch['img'].shape} \
-and data type is {train_batch['img'].dtype}
-- species_name shape is {train_batch['species_name'].shape} \
-and data type is {train_batch['species_name'].dtype}
-- species_id shape is {train_batch['species_id'].shape} \
-and data type is {train_batch['species_id'].dtype}
-- photographer shape is {train_batch['photographer'].shape} \
-and data type is {train_batch['photographer'].dtype}
+- img shape is {train_batch["img"].shape} \
+and data type is {train_batch["img"].dtype}
+- species_name shape is {train_batch["species_name"].shape} \
+and data type is {train_batch["species_name"].dtype}
+- species_id shape is {train_batch["species_id"].shape} \
+and data type is {train_batch["species_id"].dtype}
+- photographer shape is {train_batch["photographer"].shape} \
+and data type is {train_batch["photographer"].dtype}
 """)
 ```
 
@@ -502,18 +549,14 @@ fig = plt.figure(figsize=(7.1, 8))
 for i in range(12):
     ax = plt.subplot(3, 4, i + 1)
     plt.tight_layout()
-    ax.set_title(
-        f"""
-        {train_batch['species_name'][i]}
-        Picture by {train_batch['photographer'][i]}
-        """,
-        fontsize=7,
-        linespacing=1.5
-    )
-    ax.axis('off')
+    species = train_batch["species_name"][i]
+    credit = textwrap.fill(f"Picture by {train_batch['photographer'][i]}", width=28)
+    ax.set_title(f"{species}\n{credit}", fontsize=7, linespacing=1.5)
+    ax.axis("off")
     rgb_img = (
-        (train_batch['img'][i] - train_batch['img'][i].min()) /
-        (train_batch['img'][i].max() - train_batch['img'][i].min()) * 255.0
+        (train_batch["img"][i] - train_batch["img"][i].min())
+        / (train_batch["img"][i].max() - train_batch["img"][i].min())
+        * 255.0
     ).astype(np.uint8)
 
     plt.imshow(rgb_img)
@@ -552,7 +595,7 @@ A first step to turn the RGB integers to 0–1 floats:
 ```{python}
 class ToFloat(grain.MapTransform):
     def map(self, element):
-        element['img'] = element['img'].astype(np.float32) / 255.0
+        element["img"] = element["img"].astype(np.float32) / 255.0
         return element
 ```
 
@@ -561,29 +604,31 @@ And a second step to create the z-scores:
 ```{python}
 class ZScore(grain.MapTransform):
     def map(self, element):
-        img = element['img']
+        img = element["img"]
         mean = np.array([0.5, 0.5, 0.5], dtype=np.float32)
         std = np.array([0.5, 0.5, 0.5], dtype=np.float32)
         img = (img - mean) / std
-        element['img'] = img
+        element["img"] = img
         return element
 ```
 
-Finally, we apply the transformations in the proper order:
+Finally, we apply the transformations in the proper order (with a new set of keys, since the previous ones have been used):
 
 ```{python}
+key, subkey1, subkey2, subkey3, subkey4 = random.split(key, num=5)
+
 train_loader = grain.DataLoader(
     data_source=nabirds_train,
     sampler=train_sampler,
     operations=[
         ToFloat(),
-        RandomCrop(),
-        RandomFlip(),
-        RandomContrast(),
-        RandomGamma(),
+        RandomCrop(subkey1),
+        RandomFlip(subkey2),
+        RandomContrast(subkey3),
+        RandomGamma(subkey4),
         ZScore(),
-        grain.Batch(train_batch_size, drop_remainder=True)
-    ]
+        grain.Batch(train_batch_size, drop_remainder=True),
+    ],
 )
 ```
 
@@ -601,17 +646,14 @@ fig = plt.figure(figsize=(7.1, 8))
 for i in range(12):
     ax = plt.subplot(3, 4, i + 1)
     plt.tight_layout()
-    ax.set_title(
-        f"""
-        {train_batch['species_name'][i]}
-        Picture by {train_batch['photographer'][i]}
-        """,
-        fontsize=7,
-        linespacing=1.5
-    )
-    ax.axis('off')
+    species = train_batch["species_name"][i]
+    credit = textwrap.fill(f"Picture by {train_batch['photographer'][i]}", width=28)
+    ax.set_title(f"{species}\n{credit}", fontsize=7, linespacing=1.5)
+    ax.axis("off")
     rgb_img = (
-        (train_batch['img'][i] - train_batch['img'][i].min()) / (train_batch['img'][i].max() - train_batch['img'][i].min()) * 255.0
+        (train_batch["img"][i] - train_batch["img"][i].min())
+        / (train_batch["img"][i].max() - train_batch["img"][i].min())
+        * 255.0
     ).astype(np.uint8)
 
     plt.imshow(rgb_img)
@@ -635,10 +677,10 @@ val_batch_size = 2 * train_batch_size
 # Validation set sampler:
 val_sampler = grain.IndexSampler(
     num_records=len(nabirds_val),
-    shuffle=False,                     # We don't shuffle the validation set
+    shuffle=False,  # We don't shuffle the validation set
     seed=seed,
     shard_options=grain.NoSharding(),
-    num_epochs=1
+    num_epochs=1,
 )
 
 # Validation set DataLoader:
@@ -647,10 +689,7 @@ val_loader = grain.DataLoader(
     sampler=val_sampler,
     # worker_count=4,                 # If you have the resources (I don't)
     # worker_buffer_size=2,
-    operations=[
-        Normalize(),
-        grain.Batch(val_batch_size)
-    ]
+    operations=[Normalize(), grain.Batch(val_batch_size)],
 )
 ```
 
@@ -663,14 +702,14 @@ val_batch = next(iter(val_loader))
 
 print(f"""
 Validation batch info:
-- img shape is {val_batch['img'].shape} \
-and data type is {val_batch['img'].dtype}
-- species_name shape is {val_batch['species_name'].shape} \
-and data type is {val_batch['species_name'].dtype}
-- species_id shape is {val_batch['species_id'].shape} \
-and data type is {val_batch['species_id'].dtype}
-- photographer shape is {val_batch['photographer'].shape} \
-and data type is {val_batch['photographer'].dtype}
+- img shape is {val_batch["img"].shape} \
+and data type is {val_batch["img"].dtype}
+- species_name shape is {val_batch["species_name"].shape} \
+and data type is {val_batch["species_name"].dtype}
+- species_id shape is {val_batch["species_id"].shape} \
+and data type is {val_batch["species_id"].dtype}
+- photographer shape is {val_batch["photographer"].shape} \
+and data type is {val_batch["photographer"].dtype}
 """)
 ```
 
@@ -683,18 +722,14 @@ fig = plt.figure(figsize=(7.1, 8))
 for i in range(12):
     ax = plt.subplot(3, 4, i + 1)
     plt.tight_layout()
-    ax.set_title(
-        f"""
-        {val_batch['species_name'][i]}
-        Picture by {val_batch['photographer'][i]}
-        """,
-        fontsize=7,
-        linespacing=1.5
-    )
-    ax.axis('off')
+    species = val_batch["species_name"][i]
+    credit = textwrap.fill(f"Picture by {val_batch['photographer'][i]}", width=28)
+    ax.set_title(f"{species}\n{credit}", fontsize=7, linespacing=1.5)
+    ax.axis("off")
     rgb_img = (
-        (val_batch['img'][i] - val_batch['img'][i].min()) /
-        (val_batch['img'][i].max() - val_batch['img'][i].min()) * 255.0
+        (val_batch["img"][i] - val_batch["img"][i].min())
+        / (val_batch["img"][i].max() - val_batch["img"][i].min())
+        * 255.0
     ).astype(np.uint8)
 
     plt.imshow(rgb_img)

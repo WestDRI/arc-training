@@ -14,7 +14,7 @@ We also create a Dataset class and instantiate one instance for the training set
 ## Load the metadata DataFrame
 
 ```{.python}
-base_dir = '<path-of-the-nabirds-dir>'
+base_dir = "<path-of-the-nabirds-dir>"
 ```
 
 :::{.notenoit}
@@ -22,7 +22,7 @@ base_dir = '<path-of-the-nabirds-dir>'
 To be replaced by actual path: in our training cluster, the `base_dir` is at `/project/def-sponsor00/nabirds`:
 
 ```{.python}
-base_dir = '/project/def-sponsor00/nabirds'
+base_dir = "/project/def-sponsor00/nabirds"
 ```
 
 :::
@@ -30,15 +30,47 @@ base_dir = '/project/def-sponsor00/nabirds'
 ```{python}
 #| echo: false
 
-base_dir = 'nabirds'
+base_dir = "nabirds"
+```
+
+Packages and modules necessary for this section:
+
+```{python}
+# to build paths
+import os
+
+# to run the image cleaning on several CPU cores at once
+from concurrent.futures import ProcessPoolExecutor
+
+# to read images into NumPy arrays
+import imageio.v3 as iio
+
+# to draw the bounding boxes
+import matplotlib.patches as patches
+
+# to display images
+import matplotlib.pyplot as plt
+
+# for arrays
+import numpy as np
+
+# for DataFrames
+import polars as pl
+
+# to open an image and read its format
+from PIL import Image
+
+# to resize images
+from skimage.transform import resize
+
+# to follow the progress of long operations
+from tqdm import tqdm
 ```
 
 Let's read our Parquet file back in:
 
 ```{python}
-import polars as pl
-
-metadata = pl.read_parquet('metadata.parquet')
+metadata = pl.read_parquet("metadata.parquet")
 ```
 
 ## Read in images
@@ -54,38 +86,35 @@ Here, we are using `imageio.imread` from [imageio](https://github.com/imageio/im
 ## Initial Dataset class
 
 ```{python}
-import os
-import imageio.v3 as iio
-
 class NABirdsDataset:
     """NABirds dataset class."""
+
     def __init__(self, metadata, data_dir):
         self.metadata = metadata
         self.data_dir = data_dir
+
     def __len__(self):
         return len(self.metadata)
+
     def __getitem__(self, idx):
-        path = os.path.join(
-            self.data_dir,
-            self.metadata.get_column('path')[idx]
-        )
+        path = os.path.join(self.data_dir, self.metadata.get_column("path")[idx])
         img = iio.imread(path)
-        species_name = self.metadata.get_column('species_name')[idx]
-        species_id = self.metadata.get_column('species_id')[idx]
-        photographer = self.metadata.get_column('photographer')[idx]
-        bbx = self.metadata.get_column('bb_x')[idx]
-        bby = self.metadata.get_column('bb_y')[idx]
-        bbw = self.metadata.get_column('bb_width')[idx]
-        bbh = self.metadata.get_column('bb_height')[idx]
+        species_name = self.metadata.get_column("species_name")[idx]
+        species_id = self.metadata.get_column("species_id")[idx]
+        photographer = self.metadata.get_column("photographer")[idx]
+        bbx = self.metadata.get_column("bb_x")[idx]
+        bby = self.metadata.get_column("bb_y")[idx]
+        bbw = self.metadata.get_column("bb_width")[idx]
+        bbh = self.metadata.get_column("bb_height")[idx]
         element = {
-            'img': img,
-            'species_name': species_name,
-            'species_id': species_id,
-            'photographer': photographer,
-            'bbx' : bbx,
-            'bby' : bby,
-            'bbw' : bbw,
-            'bbh' : bbh
+            "img": img,
+            "species_name": species_name,
+            "species_id": species_id,
+            "photographer": photographer,
+            "bbx": bbx,
+            "bby": bby,
+            "bbw": bbw,
+            "bbh": bbh,
         }
         return element
 ```
@@ -94,7 +123,7 @@ class NABirdsDataset:
 
 ## Equivalent using PyTorch
 
-PyTorch provides [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset), an abstract class representing a dataset. You need to write a subclass of `torch.utils.data.Dataset` (let's call it `NABirdsDataset`) so that it inherits from `torch.utils.data.Dataset`, but with characteristics matching our own dataset.
+PyTorch provides [`torch.utils.data.Dataset`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.Dataset), an abstract class representing a dataset. You need to write a subclass of `torch.utils.data.Dataset` (let's call it `NABirdsDatasetPyTorch`) so that it inherits from `torch.utils.data.Dataset`, but with characteristics matching our own dataset.
 
 A PyTorch custom Dataset class must implement three methods:
 
@@ -105,36 +134,37 @@ A PyTorch custom Dataset class must implement three methods:
 ```{.python}
 from torch.utils.data import Dataset
 
+
 class NABirdsDatasetPyTorch(Dataset):
     """NABirds dataset class."""
+
     def __init__(self, metadata, data_dir, transform=None):
         self.metadata = metadata
         self.data_dir = data_dir
         self.transform = transform
+
     def __len__(self):
         return len(self.metadata)
+
     def __getitem__(self, idx):
-        path = os.path.join(
-            self.data_dir,
-            self.metadata.get_column('path')[idx]
-        )
+        path = os.path.join(self.data_dir, self.metadata.get_column("path")[idx])
         img = iio.imread(path)
-        species_name = self.metadata.get_column('species_name')[idx]
-        species_id = self.metadata.get_column('species_id')[idx]
-        photographer = self.metadata.get_column('photographer')[idx]
-        bbx = self.metadata.get_column('bb_x')[idx]
-        bby = self.metadata.get_column('bb_y')[idx]
-        bbw = self.metadata.get_column('bb_width')[idx]
-        bbh = self.metadata.get_column('bb_height')[idx]
+        species_name = self.metadata.get_column("species_name")[idx]
+        species_id = self.metadata.get_column("species_id")[idx]
+        photographer = self.metadata.get_column("photographer")[idx]
+        bbx = self.metadata.get_column("bb_x")[idx]
+        bby = self.metadata.get_column("bb_y")[idx]
+        bbw = self.metadata.get_column("bb_width")[idx]
+        bbh = self.metadata.get_column("bb_height")[idx]
         element = {
-            'img': img,
-            'species_name': species_name,
-            'species_id': species_id,
-            'photographer': photographer,
-            'bbx' : bbx,
-            'bby' : bby,
-            'bbw' : bbw,
-            'bbh' : bbh
+            "img": img,
+            "species_name": species_name,
+            "species_id": species_id,
+            "photographer": photographer,
+            "bbx": bbx,
+            "bby": bby,
+            "bbw": bbw,
+            "bbh": bbh,
         }
         if self.transform:
             element = self.transform(element)
@@ -146,12 +176,9 @@ class NABirdsDatasetPyTorch(Dataset):
 ## Instantiate initial class
 
 ```{python}
-img_dir = os.path.join(base_dir, 'images')
+img_dir = os.path.join(base_dir, "images")
 
-nabirds_initial = NABirdsDataset(
-    metadata,
-    img_dir
-)
+nabirds_initial = NABirdsDataset(metadata, img_dir)
 ```
 
 ## Print an element
@@ -171,9 +198,6 @@ Note the image values between 0 and 255.
 Let's display the first 4 images and their bounding boxes (remember that we have to display the photographers' names as a requirement of this dataset):
 
 ```{python}
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
-
 fig = plt.figure(figsize=(7.2, 9))
 
 for i, element in enumerate(nabirds_initial):
@@ -181,21 +205,21 @@ for i, element in enumerate(nabirds_initial):
     plt.tight_layout()
     ax.set_title(
         f"""
-        {element['species_name']}
-        Picture by {element['photographer']}
+        {element["species_name"]}
+        Picture by {element["photographer"]}
         """,
         fontsize=9,
-        linespacing=1.5
+        linespacing=1.5,
     )
-    ax.axis('off')
-    plt.imshow(element['img'])
+    ax.axis("off")
+    plt.imshow(element["img"])
     rect = patches.Rectangle(
-        (element['bbx'], element['bby']),
-        element['bbw'],
-        element['bbh'],
+        (element["bbx"], element["bby"]),
+        element["bbw"],
+        element["bbh"],
         linewidth=1,
-        edgecolor='r',
-        facecolor='none'
+        edgecolor="r",
+        facecolor="none",
     )
     ax.add_patch(rect)
     if i == 3:
@@ -207,8 +231,9 @@ for i, element in enumerate(nabirds_initial):
 
 ```{python}
 for i, element in enumerate(nabirds_initial):
-    print(f"Image dimensions: {element['img'].shape}, "
-          "data type: {element['img'].dtype}")
+    print(
+        f"Image dimensions: {element['img'].shape}, data type: {element['img'].dtype}"
+    )
     if i == 3:
         break
 ```
@@ -231,14 +256,12 @@ Then we will save all the images to files since this step only needs to happen o
 
 We could write a function to clean our images, but another more elegant approach is to create a class.
 
-To downsize the images without distortion, we use [`skimage.transform.resize`](https://scikit-image.org/docs/0.25.x/api/skimage.transform.html#skimage.transform.resize).
+To downsize the images without distortion, we use [`skimage.transform.resize`](https://scikit-image.org/docs/stable/api/skimage.transform.html#skimage.transform.resize).
 
 ```{python}
-from skimage.transform import resize
-import numpy as np
-
 class CleaningDataset:
     """Cleaning dataset class."""
+
     def __init__(self, metadata, source_dir, target_dir, target_size, margin_factor):
         self.metadata = metadata
         self.source_dir = source_dir
@@ -253,31 +276,25 @@ class CleaningDataset:
         """Returns cropped, resized image and save path."""
 
         # Build paths
-        read_path = os.path.join(
-            self.source_dir,
-            self.metadata.get_column('path')[idx]
-        )
-        save_path = os.path.join(
-            self.target_dir,
-            self.metadata.get_column('path')[idx]
-        )
+        read_path = os.path.join(self.source_dir, self.metadata.get_column("path")[idx])
+        save_path = os.path.join(self.target_dir, self.metadata.get_column("path")[idx])
 
         # Load image
         try:
             img = iio.imread(read_path)
         except Exception as e:
-            print(f"Error loading {filename}: {e}")
+            print(f"Error loading {read_path}: {e}")
             return None, None
 
         # If a file has an alpha channel, drop it
-        if img.shape[2] == 4: # <1>
-            img = img[:,:,:3]
+        if img.shape[2] == 4:  # <1>
+            img = img[:, :, :3]
 
         # Get bounding box data
-        bbx = self.metadata.get_column('bb_x')[idx]
-        bby = self.metadata.get_column('bb_y')[idx]
-        bbw = self.metadata.get_column('bb_width')[idx]
-        bbh = self.metadata.get_column('bb_height')[idx]
+        bbx = self.metadata.get_column("bb_x")[idx]
+        bby = self.metadata.get_column("bb_y")[idx]
+        bbw = self.metadata.get_column("bb_width")[idx]
+        bbh = self.metadata.get_column("bb_height")[idx]
 
         # Crop image with a 20% margin:
         # 1. Get the image dimensions (to make sure we don't go out of bounds)
@@ -320,18 +337,15 @@ class CleaningDataset:
         img_resized = resize(img_cropped, (new_h, new_w), anti_aliasing=True)
 
         # Create a black canvas (zeros) of the target size
-        out_img = np.zeros(
-            (target_h, target_w, img.shape[2]),
-            dtype=img_resized.dtype
-        )
+        out_img = np.zeros((target_h, target_w, img.shape[2]), dtype=img_resized.dtype)
 
         # Place the resized image in the center of the canvas
         y_offset = (target_h - new_h) // 2
         x_offset = (target_w - new_w) // 2
-        out_img[y_offset:y_offset+new_h, x_offset:x_offset+new_w] = img_resized
+        out_img[y_offset : y_offset + new_h, x_offset : x_offset + new_w] = img_resized
 
         # Convert back to uint8 (0-255)
-        final_img = (out_img * 255).astype(np.uint8) # <2>
+        final_img = (out_img * 255).astype(np.uint8)  # <2>
 
         return final_img, save_path
 ```
@@ -341,7 +355,7 @@ class CleaningDataset:
 
 :::{.notenoit}
 
-Even serious, well curated datasets often contain inconsistent or erroneous data. After playing with this dataset, I realized that at least one image has 4 channels (RGBA, i.e. RGB and the alpha channel). This means that its NumPy array version has 4 instead of 3 dimensions...
+Even serious, well curated datasets often contain inconsistent or erroneous data. After playing with this dataset, I realized that at least one image has 4 channels (RGBA, i.e. RGB and the alpha channel). This means that the last dimension of its NumPy array has 4 elements (the channels) instead of 3.
 
 This didn't make any sense to me since all the images were JPEG (it is easy to verify that with command line utilities such as [fd](https://github.com/sharkdp/fd)) and JPEG images do not have an alpha channel.
 
@@ -352,11 +366,9 @@ It *appears* to be a JPEG image. However, when passing it to the [identify](http
 Here is an equivalent way to show this in Python:
 
 ```{python}
-from PIL import Image
+img_path = os.path.join(img_dir, "0344/3b69ce35b9404f3eb321100c93dd2b43.jpg")
 
-img = os.path.join(img_dir, '0344/3b69ce35b9404f3eb321100c93dd2b43.jpg')
-
-with Image.open(img) as img:
+with Image.open(img_path) as img:
     print(f"The actual format of the image is {img.format}.")
 ```
 
@@ -366,27 +378,22 @@ with Image.open(img) as img:
 
 Built-in multiprocessing in Python can be done with either the `ProcessPoolExecutor` class from the [`concurrent.futures` module](https://docs.python.org/3/library/concurrent.futures.html) or the `Pool` class from the [`multiprocessing` package](https://docs.python.org/3/library/multiprocessing.html).
 
-Let's use the first one:
-
-```{python}
-from concurrent.futures import ProcessPoolExecutor
-from tqdm import tqdm  # to display a progress bar
-```
+Let's use the first one.
 
 Let's instantiate our `CleaningDataset` for the training set:
 
 ```{python}
-cleaned_img_dir = os.path.join(base_dir, 'cleaned_images')
+cleaned_img_dir = os.path.join(base_dir, "cleaned_images")
 
 # Filter only training set from the metadata DataFrame:
-metadata_train = metadata.filter(pl.col('is_training_img') == 1)
+metadata_train = metadata.filter(pl.col("is_training_img") == 1)
 
 train_dataset_to_clean = CleaningDataset(
     metadata=metadata_train,
     source_dir=img_dir,
     target_dir=cleaned_img_dir,
-    target_size=269,              # 224 with a 20% margin
-    margin_factor=0.2
+    target_size=269,  # 224 with a 20% margin
+    margin_factor=0.2,
 )
 ```
 
@@ -394,14 +401,14 @@ And let's create an instance for the validation set:
 
 ```{python}
 # Filter the validation metadata in our DataFrame:
-metadata_val = metadata.filter(pl.col('is_training_img') == 0)
+metadata_val = metadata.filter(pl.col("is_training_img") == 0)
 
 val_dataset_to_clean = CleaningDataset(
     metadata=metadata_val,
     source_dir=img_dir,
     target_dir=cleaned_img_dir,
     target_size=224,
-    margin_factor=0
+    margin_factor=0,
 )
 ```
 
@@ -416,8 +423,8 @@ def process_train_idx(i):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # Save cleaned image
         iio.imwrite(path, img)
-        return 1 # Success
-    return 0 # Failure
+        return 1  # Success
+    return 0  # Failure
 
 
 def process_val_idx(i):
@@ -428,8 +435,8 @@ def process_val_idx(i):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # Save cleaned image
         iio.imwrite(path, img)
-        return 1 # Success
-    return 0 # Failure
+        return 1  # Success
+    return 0  # Failure
 ```
 
 And run them in parallel:
@@ -451,11 +458,13 @@ If you want to run the code and experiment with various numbers of CPUs, you can
 # Use as many workers as you have CPU cores
 with ProcessPoolExecutor() as executor:
     # Map indices to the process function
-    results = list(tqdm(
-        executor.map(process_train_idx, range(len(train_dataset_to_clean))),
-        total=len(train_dataset_to_clean),
-        desc='Cleaning Images'
-    ))
+    results = list(
+        tqdm(
+            executor.map(process_train_idx, range(len(train_dataset_to_clean))),
+            total=len(train_dataset_to_clean),
+            desc="Cleaning Images",
+        )
+    )
 
 print(f"Done. {sum(results)} training images processed.")
 ```
@@ -468,11 +477,13 @@ Done. 23929 training images processed.
 # Use as many workers as you have CPU cores
 with ProcessPoolExecutor() as executor:
     # Map indices to the process function
-    results = list(tqdm(
-        executor.map(process_val_idx, range(len(val_dataset_to_clean))),
-        total=len(val_dataset_to_clean),
-        desc='Cleaning Images'
-    ))
+    results = list(
+        tqdm(
+            executor.map(process_val_idx, range(len(val_dataset_to_clean))),
+            total=len(val_dataset_to_clean),
+            desc="Cleaning Images",
+        )
+    )
 
 print(f"Done. {sum(results)} validation images processed.")
 ```
@@ -494,6 +505,7 @@ Now we can create a new, simplified Dataset class (we don't need the bounding bo
 ```{python}
 class NABirdsDataset:
     """NABirds dataset class."""
+
     def __init__(self, metadata, data_dir):
         self.metadata = metadata
         self.data_dir = data_dir
@@ -502,19 +514,18 @@ class NABirdsDataset:
         return len(self.metadata)
 
     def __getitem__(self, idx):
-        path = os.path.join(self.data_dir, self.metadata.get_column('path')[idx])
+        path = os.path.join(self.data_dir, self.metadata.get_column("path")[idx])
         img = iio.imread(path)
-        species_name = self.metadata.get_column('species_name')[idx]
-        species_id = self.metadata.get_column('species_id')[idx]
-        photographer = self.metadata.get_column('photographer')[idx]
-        element = {
-            'img': img,
-            'species_name': species_name,
-            'species_id': species_id,
-            'photographer': photographer,
-        }
+        species_name = self.metadata.get_column("species_name")[idx]
+        species_id = self.metadata.get_column("species_id")[idx]
+        photographer = self.metadata.get_column("photographer")[idx]
 
-        return element
+        return {
+            "img": img,
+            "species_name": species_name,
+            "species_id": species_id,
+            "photographer": photographer,
+        }
 ```
 
 ## Training set
@@ -541,8 +552,9 @@ Let's print info on a sample of our training set:
 
 ```{python}
 for i, element in enumerate(nabirds_train):
-    print(f"Image new dimensions: {element['img'].shape}, "
-          "data type: {element['img'].dtype}")
+    print(
+        f"Image new dimensions: {element['img'].shape}, data type: {element['img'].dtype}"
+    )
     if i == 3:
         break
 ```
@@ -557,8 +569,9 @@ And on a sample of our evaluation set:
 
 ```{python}
 for i, element in enumerate(nabirds_val):
-    print(f"Image new dimensions: {element['img'].shape}, "
-          "data type: {element['img'].dtype}")
+    print(
+        f"Image new dimensions: {element['img'].shape}, data type: {element['img'].dtype}"
+    )
     if i == 3:
         break
 ```
@@ -581,14 +594,14 @@ for i, element in enumerate(nabirds_train):
     plt.tight_layout()
     ax.set_title(
         f"""
-        {element['species_name']}
-        Picture by {element['photographer']}
+        {element["species_name"]}
+        Picture by {element["photographer"]}
         """,
         fontsize=9,
-        linespacing=1.5
+        linespacing=1.5,
     )
-    ax.axis('off')
-    plt.imshow(element['img'])
+    ax.axis("off")
+    plt.imshow(element["img"])
     if i == 3:
         plt.show()
         break
@@ -612,14 +625,14 @@ for i, element in enumerate(nabirds_val):
     plt.tight_layout()
     ax.set_title(
         f"""
-        {element['species_name']}
-        Picture by {element['photographer']}
+        {element["species_name"]}
+        Picture by {element["photographer"]}
         """,
         fontsize=9,
-        linespacing=1.5
+        linespacing=1.5,
     )
-    ax.axis('off')
-    plt.imshow(element['img'])
+    ax.axis("off")
+    plt.imshow(element["img"])
     if i == 3:
         plt.show()
         break

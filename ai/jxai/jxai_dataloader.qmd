@@ -36,24 +36,24 @@ base_dir = '/project/def-sponsor00/nabirds'
 ```{python}
 #| echo: false
 
-base_dir = 'nabirds'
+base_dir = "nabirds"
 ```
 
 ```{python}
 import os
-import polars as pl
+
 import imageio.v3 as iio
-import grain.python as grain
+import polars as pl
 
-
-metadata = pl.read_parquet('metadata.parquet')
-metadata_train = metadata.filter(pl.col('is_training_img') == 1)
-metadata_val = metadata.filter(pl.col('is_training_img') == 0)
-cleaned_img_dir = os.path.join(base_dir, 'cleaned_images')
+metadata = pl.read_parquet("metadata.parquet")
+metadata_train = metadata.filter(pl.col("is_training_img") == 1)
+metadata_val = metadata.filter(pl.col("is_training_img") == 0)
+cleaned_img_dir = os.path.join(base_dir, "cleaned_images")
 
 
 class NABirdsDataset:
     """NABirds dataset class."""
+
     def __init__(self, metadata, data_dir):
         self.metadata = metadata
         self.data_dir = data_dir
@@ -62,17 +62,17 @@ class NABirdsDataset:
         return len(self.metadata)
 
     def __getitem__(self, idx):
-        path = os.path.join(self.data_dir, self.metadata.get_column('path')[idx])
+        path = os.path.join(self.data_dir, self.metadata.get_column("path")[idx])
         img = iio.imread(path)
-        species_name = self.metadata.get_column('species_name')[idx]
-        species_id = self.metadata.get_column('species_id')[idx]
-        photographer = self.metadata.get_column('photographer')[idx]
+        species_name = self.metadata.get_column("species_name")[idx]
+        species_id = self.metadata.get_column("species_id")[idx]
+        photographer = self.metadata.get_column("photographer")[idx]
 
         return {
-            'img': img,
-            'species_name': species_name,
-            'species_id': species_id,
-            'photographer': photographer,
+            "img": img,
+            "species_name": species_name,
+            "species_id": species_id,
+            "photographer": photographer,
         }
 
 
@@ -88,7 +88,7 @@ We can access elements of our Dataset class (as we did in the previous section) 
 
 ```{python}
 for i, element in enumerate(nabirds_train):
-    print(element['img'].shape)
+    print(element["img"].shape)
     if i == 3:
         break
 ```
@@ -125,7 +125,7 @@ We already have that: our data sources are our instances of Dataset class `nabir
 
 ## Transformations
 
-We need to split the data into batches. Batches can be defined with the  `grain.Batch` method as a DataLoader transformation.
+We need to split the data into batches. This is done with the `grain.Batch` transformation.
 
 Let's use batches of 32 with `grain.Batch(batch_size=32)`.
 
@@ -188,6 +188,16 @@ A rule that works well until you get to very large batch sizes is to double the 
 
 ## Samplers
 
+Packages and modules necessary for this section:
+
+```{python}
+# to create the samplers and dataloaders
+import grain.python as grain
+
+# to plot images
+import matplotlib.pyplot as plt
+```
+
 There are 2 types of Grain samplers: sequential and index samplers.
 
 ### Sequential sampler
@@ -195,11 +205,7 @@ There are 2 types of Grain samplers: sequential and index samplers.
 Grain comes with a [basic sequential sampler](https://google-grain.readthedocs.io/en/latest/grain.samplers.html#grain.samplers.SequentialSampler).
 
 ```{python}
-import grain.python as grain
-
-nabirds_train_seqsampler = grain.SequentialSampler(
-    num_records=4
-)
+nabirds_train_seqsampler = grain.SequentialSampler(num_records=4)
 
 for record_metadata in nabirds_train_seqsampler:
     print(record_metadata)
@@ -210,16 +216,12 @@ for record_metadata in nabirds_train_seqsampler:
 Grain [index sampler](https://google-grain.readthedocs.io/en/latest/grain.samplers.html#grain.samplers.IndexSampler) is the one you should use as it allows for global shuffling of the dataset, setting the number of epochs, etc.
 
 ```{python}
-nabirds_train_isampler = grain.IndexSampler(
-    num_records=200,
-    shuffle=True,
-    seed=0
-)
+nabirds_train_isampler = grain.IndexSampler(num_records=200, shuffle=True, seed=0)
 
 for i, record_metadata in enumerate(nabirds_train_isampler):
-  print(record_metadata)
-  if i == 3:
-      break
+    print(record_metadata)
+    if i == 3:
+        break
 ```
 
 ## Let's experiment with DataLoaders
@@ -228,17 +230,13 @@ for i, record_metadata in enumerate(nabirds_train_isampler):
 
 ```{python}
 nabirds_train_dl = grain.DataLoader(
-    data_source=nabirds_train,
-    sampler=nabirds_train_seqsampler,
-    worker_count=0
+    data_source=nabirds_train, sampler=nabirds_train_seqsampler, worker_count=0
 )
 ```
 
 We can plot images in this sequential DataLoader:
 
 ```{python}
-import matplotlib.pyplot as plt
-
 fig = plt.figure(figsize=(7.2, 9))
 
 for i, element in enumerate(nabirds_train_dl):
@@ -246,14 +244,14 @@ for i, element in enumerate(nabirds_train_dl):
     plt.tight_layout()
     ax.set_title(
         f"""
-        {element['species_name']}
-        Picture by {element['photographer']}
+        {element["species_name"]}
+        Picture by {element["photographer"]}
         """,
         fontsize=9,
-        linespacing=1.5
+        linespacing=1.5,
     )
-    ax.axis('off')
-    plt.imshow(element['img'])
+    ax.axis("off")
+    plt.imshow(element["img"])
 
 plt.show()
 ```
@@ -270,9 +268,7 @@ Because we set the number of records to 4 in the sampler, we don't have to break
 
 ```{python}
 nabirds_train_dl = grain.DataLoader(
-    data_source=nabirds_train,
-    sampler=nabirds_train_isampler,
-    worker_count=0
+    data_source=nabirds_train, sampler=nabirds_train_isampler, worker_count=0
 )
 ```
 
@@ -286,31 +282,29 @@ for i, element in enumerate(nabirds_train_dl):
     plt.tight_layout()
     ax.set_title(
         f"""
-        {element['species_name']}
-        Picture by {element['photographer']}
+        {element["species_name"]}
+        Picture by {element["photographer"]}
         """,
         fontsize=9,
-        linespacing=1.5
+        linespacing=1.5,
     )
-    ax.axis('off')
-    plt.imshow(element['img'])
+    ax.axis("off")
+    plt.imshow(element["img"])
     if i == 3:
         plt.show()
         break
 ```
 
-### Adding batch sizes
+### Adding a batch size
 
-You can add the batch size in the `operations` argument of `grain.DataLoader`:
+You add the batch size in the `operations` argument of `grain.DataLoader`:
 
 ```{python}
 nabirds_train_dl = grain.DataLoader(
     data_source=nabirds_train,
     sampler=nabirds_train_isampler,
     worker_count=0,
-    operations=[
-        grain.Batch(batch_size=32)
-    ]
+    operations=[grain.Batch(batch_size=32)],
 )
 ```
 

@@ -1,85 +1,107 @@
+"""Use the model fine-tuned by nabirds_train.py to classify a bird image.
+
+Run it, with uv, from the directory that holds metadata.parquet and the checkpoints/ directory:
+
+    uv run nabirds_train.py <path_to_bird_image>
+
+The model was trained on images cropped tightly around the bird: crop your image around the bird
+before passing it.
+"""
+
 import os
 import sys
-import jax
+
+import imageio.v3 as iio
 import jax.numpy as jnp
 import numpy as np
 import orbax.checkpoint as ocp
-from flax import nnx
-import imageio.v3 as iio
 import polars as pl
+from flax import nnx
+from skimage.transform import resize
 
-metadata_path = 'metadata.parquet'
-checkpoint_path = '/home/marie/parvus/prog/mint/ai/jxai/checkpoints'
+from nabirds_train import VisionTransformer
+
+metadata_path = "metadata.parquet"
+top_k = 5
+
 
 def load_species_mapping(metadata_path=metadata_path):
-    """Loads species ID to name mapping from metadata."""
-    if not os.path.exists(metadata_path):
-        print(f"Metadata file not found at {metadata_path}")
-        return {}
+    """Loads the species id to name mapping from the metadata."""
     df = pl.read_parquet(metadata_path)
-    # Creates specific id -> name mapping
-    mapping = dict(df.select(['species_id', 'species_name']).unique().iter_rows())
-    return mapping
+    return dict(df.select("species_id", "species_name").unique().iter_rows())
 
-def preprocess_image(image_path):
-    """Reads and preprocesses an image for the model."""
-    if not os.path.exists(image_path):
-        raise FileNotFoundError(f"Image not found: {image_path}")
-    img = iio.imread(image_path)
-    # Ensure 3 channels (RGB)
-    if img.ndim == 2: # Grayscale
-        img = img[..., None]
-        img = np.repeat(img, 3, axis=-1)
-    elif img.shape[-1] == 4: # RGBA
-        img = img[..., :3]
-    # Convert to jax array and normalize to [0, 1]
-    img = jnp.array(img).astype(jnp.float32) / 255.0
-    # Resize to 224x224
-    img = jax.image.resize(img, (224, 224, 3), method='bilinear')
-    # Normalize with mean/std (matching training logic: ZScore transform)
-    # In jxai.py: mean = 0.5, std = 0.5
-    mean = jnp.array([0.5, 0.5, 0.5])
-    std = jnp.array([0.5, 0.5, 0.5])
-    img = (img - mean) / std
-    # Add batch dimension
-    img = img[None, ...]
-    return img
 
-def predict(image_path):
-    """Restores model from checkpoint and runs prediction on a single image."""
-    # Restore model from checkpoint
-    options = ocp.CheckpointManagerOptions(max_to_keep=3)
-    mngr = ocp.CheckpointManager(checkpoint_path, options=options)
-    model = mngr.restore(mngr.latest_step())
+def load_model(checkpoint_dir):
+    """Restores the model from the last checkpoint of the directory."""
+    # Orbax needs an absolute path
+    checkpoint_dir = os.path.abspath(checkpoint_dir)
+
+    # An abstract model (no memory allocated) provides the structure of the state
+    graphdef, abstract_state = nnx.split(
+        nnx.eval_shape(lambda: VisionTransformer(num_classes=405))
+    )
+
+    mngr = ocp.CheckpointManager(checkpoint_dir)
+    state = mngr.restore(
+        mngr.latest_step(), args=ocp.args.StandardRestore(abstract_state)
+    )
+    model = nnx.merge(graphdef, state)
     model.eval()
+    return model
+
+
+def preprocess_image(image_path, target_size=224):
+    """Reads an image and preprocesses it as the validation images were:
+    scaled down without distortion, padded with black pixels, and normalized."""
+    img = iio.imread(image_path)
+
+    # Ensure 3 channels (RGB)
+    if img.ndim == 2:  # Grayscale
+        img = np.repeat(img[..., None], 3, axis=-1)
+    elif img.shape[-1] == 4:  # RGBA
+        img = img[..., :3]
+
+    # Scale the image so that it fits in a target_size x target_size box
+    h, w = img.shape[:2]
+    scale = min(target_size / h, target_size / w)
+    new_h, new_w = int(h * scale), int(w * scale)
+    img = resize(img, (new_h, new_w), anti_aliasing=True)
+
+    # Pad the image with black pixels to get a square image
+    padded = np.zeros((target_size, target_size, 3), dtype=np.float32)
+    y_offset = (target_size - new_h) // 2
+    x_offset = (target_size - new_w) // 2
+    padded[y_offset : y_offset + new_h, x_offset : x_offset + new_w] = img
+
+    # Normalize as during training
+    mean = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+    std = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+    img = (padded - mean) / std
+
+    # Add the batch dimension
+    return img[None, ...]
+
+
+def predict(image_path, checkpoint_dir="checkpoints"):
+    """Restores the model and runs it on a single image."""
+    model = load_model(checkpoint_dir)
     mapping = load_species_mapping()
+
     print(f"Processing image: {image_path}")
     img = preprocess_image(image_path)
-    # Inference
+
     logits = model(img)
-    probs = nnx.softmax(logits)
-    # Get top prediction
-    predicted_id = int(jnp.argmax(probs))
-    confidence = float(jnp.max(probs))
-    predicted_name = mapping.get(predicted_id, f"Unknown ID {predicted_id}")
-    print("-" * 30)
-    print(f"Prediction: {predicted_name}")
-    print(f"Species ID: {predicted_id}")
-    print(f"Confidence: {confidence:.2%}")
-    print("-" * 30)
-    # Top 5
-    top_k = 5
-    top_indices = jnp.argsort(probs, descending=True)[0, :top_k]
+    probas = nnx.softmax(logits, axis=1)[0]
+
+    # The top_k species with the highest probabilities
+    top_indices = jnp.argsort(probas, descending=True)[:top_k]
     print(f"Top {top_k} predictions:")
     for idx in top_indices:
-        idx = int(idx)
-        score = float(probs[0, idx])
-        name = mapping.get(idx, f"ID {idx}")
-        print(f"  {name}: {score:.2%}")
+        print(f"  {mapping[int(idx)]}: {float(probas[idx]):.2%}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        image_path = sys.argv[1]
-        predict(image_path)
+        predict(sys.argv[1])
     else:
-        print("Usage: uv run python inference.py <path_to_bird_image>")
+        print("Usage: uv run nabirds_infer.py <path_to_bird_image>")
