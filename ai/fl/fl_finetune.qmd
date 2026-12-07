@@ -169,7 +169,10 @@ train_sampler = grain.IndexSampler(
     shuffle=True,
     seed=seed,
     shard_options=grain.NoSharding(),
-    num_epochs=1,
+    # The default (None) provides an infinite stream of data in which the
+    # training set gets reshuffled at each epoch.
+    # How many batches make an epoch is decided in the training loop.
+    num_epochs=None,
 )
 
 val_sampler = grain.IndexSampler(
@@ -540,6 +543,12 @@ import tqdm
 
 ## Training and evaluation functions
 
+The training set gets a new shuffling at each epoch, but only within a single iteration of the DataLoader: a new iterator would always start again from the first epoch and its shuffling. So we create the iterator once, here, for the whole training, and our training function takes a fixed number of batches from it at each epoch:
+
+```{python}
+train_batches = iter(train_loader)
+```
+
 ```{python}
 bar_format = "{desc}[{n_fmt}/{total_fmt}]{postfix} [{elapsed}<{remaining}]"
 
@@ -552,7 +561,8 @@ def train_one_epoch(epoch):
         bar_format=bar_format,
         leave=True,
     ) as pbar:
-        for batch in train_loader:
+        for _ in range(total_steps):
+            batch = next(train_batches)
             loss = train_step(model, optimizer, batch)
             train_metrics_history["train_loss"].append(loss.item())
             pbar.set_postfix({"loss": loss.item()})
@@ -587,21 +597,21 @@ for epoch in range(num_epochs):
 ```
 
 ```
-[train] epoch: 1/3, [468/468], loss=0.191 [02:45<00:00]
+[train] epoch: 1/3, [468/468], loss=0.207 [02:33<00:00]
 [val] epoch: 1/3
-- total loss: 0.0282
-- Accuracy: 0.9928
-[train] epoch: 2/3, [468/468], loss=0.073 [02:24<00:00]
+- total loss: 0.0311
+- Accuracy: 0.9952
+[train] epoch: 2/3, [468/468], loss=0.0213 [02:12<00:00]
 [val] epoch: 2/3
-- total loss: 0.0212
-- Accuracy: 0.9952
-[train] epoch: 3/3, [468/468], loss=0.174 [02:28<00:00]
+- total loss: 0.0230
+- Accuracy: 0.9936
+[train] epoch: 3/3, [468/468], loss=0.00969 [02:12<00:00]
 [val] epoch: 3/3
-- total loss: 0.0208
-- Accuracy: 0.9952
+- total loss: 0.0214
+- Accuracy: 0.9936
 ```
 
-On my laptop's GPU (an NVIDIA GeForce RTX 2060 Max-Q with 6 GB of memory), each epoch takes about 3 minutes.
+On my laptop's GPU (an NVIDIA GeForce RTX 2060 Max-Q with 6 GB of memory), each epoch takes about 2.5 to 3 minutes.
 
 :::{.note}
 
@@ -662,7 +672,7 @@ train_batch_size = 8
 val_batch_size = 2 * train_batch_size
 ```
 
-followed by the cells of the [previous section](fl_hyperparameters.qmd#optimizer-and-learning-rate-schedule) since the number of steps per epoch and the learning rate schedule are computed from the batch size. The results above were obtained this way.
+followed by the cells of the [previous section](fl_hyperparameters.qmd#optimizer-and-learning-rate-schedule) since the number of steps per epoch and the learning rate schedule are computed from the batch size, and by the [batch iterator](#training-and-evaluation-functions) cell above since it is created from the loaders. The results above were obtained this way.
 
 :::
 
@@ -701,7 +711,7 @@ axs[1].set_title("Accuracy on validation set")
 axs[1].plot(eval_metrics_history["val_accuracy"])
 ```
 
-After the first epoch, the model already classifies 99.3% of the validation images correctly and the next 2 epochs bring little improvement. Fine-tuning a model pre-trained on a large dataset for such a small problem does not take many epochs.
+After the first epoch, the model already classifies 99.5% of the validation images correctly and the next 2 epochs bring no gain in accuracy, only a slightly lower loss. Fine-tuning a model pre-trained on a large dataset for such a small problem does not take many epochs.
 
 ## Check sample data
 

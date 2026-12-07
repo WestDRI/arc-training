@@ -391,7 +391,10 @@ def main():
         shuffle=True,
         seed=seed,
         shard_options=grain.NoSharding(),
-        num_epochs=1,
+        # The default (None) provides an infinite stream of data in which the
+        # training set gets reshuffled at each epoch.
+        # How many batches make an epoch is decided in the training loop.
+        num_epochs=None,
     )
 
     val_sampler = grain.IndexSampler(
@@ -458,9 +461,14 @@ def main():
         "val_accuracy": [],
     }
 
+    # One iterator for the whole training: a new one per epoch would always
+    # restart from the first epoch and its shuffling
+    train_batches = iter(train_loader)
+
     def train_one_epoch(epoch):
         model.train()
-        for batch in train_loader:
+        for _ in range(total_steps):
+            batch = next(train_batches)
             loss = train_step(model, optimizer, batch)
             train_metrics_history["train_loss"].append(loss.item())
 
