@@ -21,6 +21,7 @@ The data is tabular and stored in a CSV file. We read it into a Polars DataFrame
 #| echo: false
 
 import polars as pl
+
 file_path = "data/allmss_archive.csv"
 ```
 
@@ -82,8 +83,8 @@ Fix the new problem to read in the data.
 #| echo: false
 
 df = pl.read_csv(
-	file_path,
-	schema_overrides={" Snow Depth cm": pl.Float64, " Water Equiv. mm": pl.Float64}
+    file_path,
+    schema_overrides={" Snow Depth cm": pl.Float64, " Water Equiv. mm": pl.Float64},
 )
 ```
 
@@ -103,11 +104,11 @@ Let's create a cleaned DataFrame with relevant columns, the date into a proper f
 
 ```{python}
 snow_data = df.select(
-	pl.col("Snow Course Name").str.to_titlecase().alias("station"),
-	pl.col(" Elev. metres").alias("elevation"),
-	pl.col(" Date of Survey").str.to_date("%Y/%m/%d").alias("date"),
-	pl.col(" Snow Depth cm").alias("snow"),
-	pl.col(" Water Equiv. mm").alias("water")
+    pl.col("Snow Course Name").str.to_titlecase().alias("station"),
+    pl.col(" Elev. metres").alias("elevation"),
+    pl.col(" Date of Survey").str.to_date("%Y/%m/%d").alias("date"),
+    pl.col(" Snow Depth cm").alias("snow"),
+    pl.col(" Water Equiv. mm").alias("water"),
 )
 
 snow_data
@@ -150,36 +151,88 @@ I used Gemini 3 to split the list of stations into mountain ranges. This was ver
 ```{python}
 # Vancouver Island Ranges:
 island_stations = [
-    "Burman Lake", "Dickson Lake", "East Creek", "Forbidden Plateau", "Green Mountain",
-    "Heather Mountain", "Heather Mountain Upper", "June Lake", "Labour Day Lake",
-    "Loch Lomond", "Lyford Mountain", "Mount Cokely", "Mount Wells", "Newcastle Ridge",
-    "Sproat Lake", "Tennent Lake", "Upper Quinsam", "Upper Thelwood Lake",
-    "Wolf River Lower", "Wolf River Middle", "Wolf River Upper"
+    "Burman Lake",
+    "Dickson Lake",
+    "East Creek",
+    "Forbidden Plateau",
+    "Green Mountain",
+    "Heather Mountain",
+    "Heather Mountain Upper",
+    "June Lake",
+    "Labour Day Lake",
+    "Loch Lomond",
+    "Lyford Mountain",
+    "Mount Cokely",
+    "Mount Wells",
+    "Newcastle Ridge",
+    "Sproat Lake",
+    "Tennent Lake",
+    "Upper Quinsam",
+    "Upper Thelwood Lake",
+    "Wolf River Lower",
+    "Wolf River Middle",
+    "Wolf River Upper",
 ]
 
 # Lower Mainland & Fraser Valley:
 vancouver_stations = [
-    "Alouette Lake", "Black Mountain (Cypress Provincial Park)", "Burwell Lake (North Shore)",
-    "Coquitlam Lake", "Dog Mountain (Mount Seymour)", "Grouse Mountain", "Hollyburn", "Hope",
-    "Mount Saint Anne (Sunshine Coast/Sechelt)", "Mount Seymour",
-    "Orchid Lake (Stave/Lower Mainland)", "Palisade Lake (Capilano Watershed)",
-    "Stave Lake", "Steelhead", "Upper Stave River", "Wahleach Lake"
+    "Alouette Lake",
+    "Black Mountain (Cypress Provincial Park)",
+    "Burwell Lake (North Shore)",
+    "Coquitlam Lake",
+    "Dog Mountain (Mount Seymour)",
+    "Grouse Mountain",
+    "Hollyburn",
+    "Hope",
+    "Mount Saint Anne (Sunshine Coast/Sechelt)",
+    "Mount Seymour",
+    "Orchid Lake (Stave/Lower Mainland)",
+    "Palisade Lake (Capilano Watershed)",
+    "Stave Lake",
+    "Steelhead",
+    "Upper Stave River",
+    "Wahleach Lake",
 ]
 
 # Sea-to-Sky, Garibaldi & Bridge River:
 s2s_stations = [
-    "Bralorne", "Bralorne (Upper)", "Bridge Glacier Lower", "Callaghan Creek", "Diamond Head",
-    "Downton Lake Upper", "Duffey Lake", "Garibaldi Lake", "McGillivray Pass", "Mount Cook",
-    "Mount Penrose", "Mount Sheba", "Powell River", "Powell River Lower", "Powell River Upper",
-    "Shalalth", "Shovelnose Mountain", "Tenquille Lake", "Toba River",
-    "Tyaughton Creek (North)", "Whistler Mountain"
+    "Bralorne",
+    "Bralorne (Upper)",
+    "Bridge Glacier Lower",
+    "Callaghan Creek",
+    "Diamond Head",
+    "Downton Lake Upper",
+    "Duffey Lake",
+    "Garibaldi Lake",
+    "McGillivray Pass",
+    "Mount Cook",
+    "Mount Penrose",
+    "Mount Sheba",
+    "Powell River",
+    "Powell River Lower",
+    "Powell River Upper",
+    "Shalalth",
+    "Shovelnose Mountain",
+    "Tenquille Lake",
+    "Toba River",
+    "Tyaughton Creek (North)",
+    "Whistler Mountain",
 ]
 
 # Cascades & Coquihalla (Southern Border Ranges):
 cascades_stations = [
-    "Blackwall Peak", "Boston Bar Creek (Lower)", "Boston Bar Creek (Upper)", "Great Bear",
-    "Klesilkwa", "Lightning Lake", "Nahatlatch River", "New Tashme", "Sumallo River",
-    "Sumallo River West", "Sunday Summit", "Tashme"
+    "Blackwall Peak",
+    "Boston Bar Creek (Lower)",
+    "Boston Bar Creek (Upper)",
+    "Great Bear",
+    "Klesilkwa",
+    "Lightning Lake",
+    "Nahatlatch River",
+    "New Tashme",
+    "Sumallo River",
+    "Sumallo River West",
+    "Sunday Summit",
+    "Tashme",
 ]
 ```
 
@@ -191,9 +244,12 @@ selected_data = snow_data.filter(
         island_stations + vancouver_stations + s2s_stations + cascades_stations
     )
 ).with_columns(
-    pl.when(pl.col("station").is_in(island_stations)).then(pl.lit("Vancouver Island"))
-    .when(pl.col("station").is_in(vancouver_stations)).then(pl.lit("Lower Mainland"))
-    .when(pl.col("station").is_in(s2s_stations)).then(pl.lit("Sea to Sky"))
+    pl.when(pl.col("station").is_in(island_stations))
+    .then(pl.lit("Vancouver Island"))
+    .when(pl.col("station").is_in(vancouver_stations))
+    .then(pl.lit("Lower Mainland"))
+    .when(pl.col("station").is_in(s2s_stations))
+    .then(pl.lit("Sea to Sky"))
     .otherwise(pl.lit("Cascades"))
     .alias("range")
 )
@@ -205,7 +261,7 @@ Snow pillow data go from October 1^st^ of one year to September 30^th^ of the fo
 
 ```{python}
 season_data = selected_data.with_columns(
-	pl.col("date").dt.offset_by("3mo").dt.year().alias("season")
+    pl.col("date").dt.offset_by("3mo").dt.year().alias("season")
 )
 
 season_data
@@ -223,7 +279,7 @@ stations_years = season_data.pivot(
     index="station",
     values="snow",
     sort_columns=True,
-    aggregate_function="mean"
+    aggregate_function="mean",
 )
 
 stations_years
@@ -279,7 +335,7 @@ list_n_valid = []
 
 for i in range(min_season, max_season + 1):
     for j in range(min_season, max_season + 1):
-        if j - i > 9:         # we want a period of at least 10 seasons
+        if j - i > 9:  # we want a period of at least 10 seasons
             list_n_valid.append(n_valid_in_period(season_data, i, j))
 ```
 
@@ -294,14 +350,16 @@ print(selected_list_n_valid)
 Now we can turn this new list of tuples into a DataFrame, add a column with the length of the period, and sort it by decreasing period length:
 
 ```{python}
-balanced_panels = pl.DataFrame(
-    selected_list_n_valid,
-    orient="row",
-    schema=["n_valid", "period_start", "period_end"]
-).with_columns(
-    (pl.col("period_end") - pl.col("period_start")).alias("period_length")
-).sort(
-    "period_length", "n_valid", descending=True
+balanced_panels = (
+    pl.DataFrame(
+        selected_list_n_valid,
+        orient="row",
+        schema=["n_valid", "period_start", "period_end"],
+    )
+    .with_columns(
+        (pl.col("period_end") - pl.col("period_start")).alias("period_length")
+    )
+    .sort("period_length", "n_valid", descending=True)
 )
 
 balanced_panels
@@ -339,9 +397,7 @@ with pl.Config(tbl_rows=100):
 48 seasons for 8 stations is not bad, so let's select the period from 1978 to the present and create a new DataFrame called `subset_df`:
 
 ```{python}
-subset_df = season_data.filter(
-    pl.col("season").is_between(1978, 2026)
-)
+subset_df = season_data.filter(pl.col("season").is_between(1978, 2026))
 
 subset_df
 ```
@@ -349,13 +405,21 @@ subset_df
 Now we want to get a list of the stations that have data for all seasons between 1978 and the present:
 
 ```{python}
-max_n_seasons = subset_df.group_by("station").agg(
-    pl.col("season").n_unique().alias("n_seasons")
-).select(pl.col("n_seasons")).max().item()
+max_n_seasons = (
+    subset_df.group_by("station")
+    .agg(pl.col("season").n_unique().alias("n_seasons"))
+    .select(pl.col("n_seasons"))
+    .max()
+    .item()
+)
 
-subset_stations = subset_df.group_by("station").agg(
-    pl.col("season").n_unique().alias("n_seasons")
-).filter(pl.col("n_seasons") == max_n_seasons).get_column("station").to_list()
+subset_stations = (
+    subset_df.group_by("station")
+    .agg(pl.col("season").n_unique().alias("n_seasons"))
+    .filter(pl.col("n_seasons") == max_n_seasons)
+    .get_column("station")
+    .to_list()
+)
 
 print(len(subset_stations))  # should return 8
 print(subset_stations)
@@ -396,13 +460,45 @@ This tells a simplified story because not all El Niño or La Niña years are the
 <!-- all events, selected period only: -->
 ```{python}
 el_nino_years = [
-	1978, 1980, 1983, 1987, 1988, 1992, 1995, 1998, 2003,
-    2005, 2007, 2010, 2015, 2016, 2019, 2020, 2024
+    1978,
+    1980,
+    1983,
+    1987,
+    1988,
+    1992,
+    1995,
+    1998,
+    2003,
+    2005,
+    2007,
+    2010,
+    2015,
+    2016,
+    2019,
+    2020,
+    2024,
 ]
 
 la_nina_years = [
-	1984, 1985, 1989, 1996, 1999, 2000, 2001, 2006, 2008, 2009,
-    2011, 2012, 2017, 2018, 2021, 2022, 2023, 2025, 2026
+    1984,
+    1985,
+    1989,
+    1996,
+    1999,
+    2000,
+    2001,
+    2006,
+    2008,
+    2009,
+    2011,
+    2012,
+    2017,
+    2018,
+    2021,
+    2022,
+    2023,
+    2025,
+    2026,
 ]
 ```
 
@@ -436,10 +532,12 @@ We can add a column for ENSO data to our DataFrame (note the use of `polars.when
 
 ```{python}
 subset_enso = subset_data.with_columns(
-	pl.when(pl.col("season").is_in(el_nino_years)).then(pl.lit("El Niño"))
-	.when(pl.col("season").is_in(la_nina_years)).then(pl.lit("La Niña"))
-	.otherwise(pl.lit("Neutral"))
-	.alias("enso")
+    pl.when(pl.col("season").is_in(el_nino_years))
+    .then(pl.lit("El Niño"))
+    .when(pl.col("season").is_in(la_nina_years))
+    .then(pl.lit("La Niña"))
+    .otherwise(pl.lit("Neutral"))
+    .alias("enso")
 )
 
 subset_enso
@@ -464,28 +562,22 @@ There are several ways to plot in seaborn. In this course, we will use the funct
 To display the relationship between the height of snow and the season, you could first calculate the mean height of the snowpack for each season:
 
 ```{python}
-season_means = subset_enso.group_by(
-	pl.col("season"),
-	maintain_order=True
-).agg(
-	pl.col("snow").mean().alias("mean_snow")
+season_means = subset_enso.group_by(pl.col("season"), maintain_order=True).agg(
+    pl.col("snow").mean().alias("mean_snow")
 )
 ```
 
 Then plot those means against the seasons:
 
 ```{python}
-sns.relplot(
-	data=season_means,
-	x="season",
-	y="mean_snow"
-).figure.set_size_inches(8, 4)
+sns.relplot(data=season_means, x="season", y="mean_snow").figure.set_size_inches(8, 4)
 ```
 
 In Jupyter, the plots will be displayed automatically. Outside Jupyter, you need to import `matplotlib.pyplot` and run `matplotlib.pyplot.show()`:
 
 ```{.python}
 import matplotlib.pyplot as plt
+
 plt.show()
 ```
 
@@ -497,22 +589,16 @@ You can change it to `line` and it will use instead the function [`seaborn.linep
 
 ```{python}
 sns.relplot(
-	data=season_means,
-	kind="line",
-	x="season",
-	y="mean_snow"
+    data=season_means, kind="line", x="season", y="mean_snow"
 ).figure.set_size_inches(8, 4)
 ```
 
 But calculating the mean manually as we just did isn't necessary with seaborn which is a statistically oriented plotting framework. You can directly plot the height of the snowpack against the seasons and seaborn will calculate and plot the mean and 95% confidence interval around the mean:
 
 ```{python}
-sns.relplot(
-	data=subset_enso,
-	kind="line",
-	x="season",
-	y="snow"
-).figure.set_size_inches(8, 4)
+sns.relplot(data=subset_enso, kind="line", x="season", y="snow").figure.set_size_inches(
+    8, 4
+)
 ```
 
 We can see that there is a great deal of year to year variation in the snowpack height, but it doesn't look like there is much of a trend in the height of the snowpack over time.
@@ -524,39 +610,25 @@ To assess this further, we can use regression plots.
 [`seaborn.lmplot`](https://seaborn.pydata.org/generated/seaborn.lmplot.html#seaborn.lmplot) plots the data and a linear regression model fit:
 
 ```{python}
-sns.lmplot(
-	data=subset_enso,
-	x="season",
-	y="snow"
-).figure.set_size_inches(8, 4)
+sns.lmplot(data=subset_enso, x="season", y="snow").figure.set_size_inches(8, 4)
 ```
 
 Note that you can overlay multiple plots, as long as they share the same axis, by running them in the same Jupyter cell or, if outside Jupyter, calling them before calling `matplotlib.pyplot.show()`. In our case, the result is very busy and not great however:
 
 ```{python}
-sns.relplot(
-	data=subset_enso,
-	kind="line",
-	x="season",
-	y="snow"
-).figure.set_size_inches(8, 4)
+sns.relplot(data=subset_enso, kind="line", x="season", y="snow").figure.set_size_inches(
+    8, 4
+)
 
-sns.lmplot(
-	data=subset_enso,
-	x="season",
-	y="snow"
-).figure.set_size_inches(8, 4)
+sns.lmplot(data=subset_enso, x="season", y="snow").figure.set_size_inches(8, 4)
 ```
 
 You can get the regression lines across various categories by passing a categorical variable to the `hue` argument:
 
 ```{python}
-sns.lmplot(
-	data=subset_enso,
-	x="season",
-	y="snow",
-    hue="enso"
-).figure.set_size_inches(8, 4)
+sns.lmplot(data=subset_enso, x="season", y="snow", hue="enso").figure.set_size_inches(
+    8, 4
+)
 ```
 
 It looks like there is a downward trend for El Niño years.
@@ -576,26 +648,17 @@ They should look like the following:
 ```{python}
 #| echo: false
 
-el_nino_seasons = subset_enso.filter(
-    pl.col("enso") == "El Niño"
-)
+el_nino_seasons = subset_enso.filter(pl.col("enso") == "El Niño")
 
 sns.relplot(
-	data=el_nino_seasons,
-	kind="line",
-	x="season",
-	y="snow"
+    data=el_nino_seasons, kind="line", x="season", y="snow"
 ).figure.set_size_inches(7, 4)
 ```
 
 ```{python}
 #| echo: false
 
-sns.lmplot(
-	data=el_nino_seasons,
-	x="season",
-	y="snow"
-).figure.set_size_inches(7, 4)
+sns.lmplot(data=el_nino_seasons, x="season", y="snow").figure.set_size_inches(7, 4)
 ```
 
 :::
@@ -622,9 +685,7 @@ elevations = sorted(subset_enso.get_column("elevation").unique().to_list())
 ```{python}
 #| echo: false
 
-low_stations = el_nino_seasons.filter(
-    pl.col("elevation") <= 1100
-)
+low_stations = el_nino_seasons.filter(pl.col("elevation") <= 1100)
 ```
 
 <!-- ```{python} -->
@@ -647,10 +708,7 @@ By default, `catplot` displays a cloud of markers for each category:
 
 ```{python}
 sns.catplot(
-	data=subset_enso,
-	x="enso",
-	y="snow",
-	order=["La Niña", "Neutral", "El Niño"]
+    data=subset_enso, x="enso", y="snow", order=["La Niña", "Neutral", "El Niño"]
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -660,11 +718,11 @@ sns.catplot(
 
 ```{python}
 sns.catplot(
-	data=subset_enso,
-	x="enso",
-	y="snow",
+    data=subset_enso,
+    x="enso",
+    y="snow",
     kind="box",
-	order=["La Niña", "Neutral", "El Niño"]
+    order=["La Niña", "Neutral", "El Niño"],
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -674,11 +732,11 @@ For violin plots, pass `violin` to `kind`:
 
 ```{python}
 sns.catplot(
-	data=subset_enso,
-	x="enso",
-	y="snow",
+    data=subset_enso,
+    x="enso",
+    y="snow",
     kind="violin",
-	order=["La Niña", "Neutral", "El Niño"]
+    order=["La Niña", "Neutral", "El Niño"],
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -691,11 +749,7 @@ sns.catplot(
 By default `displot` draws histograms (the default for the `kind` argument is `hist` and it uses [`seaborn.histplot`](https://seaborn.pydata.org/generated/seaborn.histplot.html) under the hood):
 
 ```{python}
-sns.displot(
-    data=subset_enso,
-    x="snow",
-    hue="enso"
-).figure.set_size_inches(8, 4)
+sns.displot(data=subset_enso, x="snow", hue="enso").figure.set_size_inches(8, 4)
 ```
 
 We can see that there is more data in the left bins for El Niño and more in the right bins for La Niña but it is not the best plot to tell our story.
@@ -708,11 +762,7 @@ The value for `cut` sets how far the evaluation grid extends past the extreme da
 
 ```{python}
 sns.displot(
-    data=subset_enso,
-    x="snow",
-    hue="enso",
-    kind="kde",
-    cut=0
+    data=subset_enso, x="snow", hue="enso", kind="kde", cut=0
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -725,12 +775,9 @@ This is even worse than the histogram to tell our story. It is not a great plot 
 This can be achieved by passing the value `ecdf` in the `kind` argument of the `displot` (which uses [`seaborn.ecdfplot`](https://seaborn.pydata.org/generated/seaborn.ecdfplot.html) under the hood):
 
 ```{python}
-sns.displot(
-    data=subset_enso,
-    x="snow",
-    hue="enso",
-    kind="ecdf"
-).figure.set_size_inches(8, 4)
+sns.displot(data=subset_enso, x="snow", hue="enso", kind="ecdf").figure.set_size_inches(
+    8, 4
+)
 ```
 
 This is a much better way to display this data as it clearly tells the story: we can see that La Niña years have a higher snowpack than neutral years which are in turn better than El Niño years.

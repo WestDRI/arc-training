@@ -88,11 +88,7 @@ The pandas DataFrame:
 
 ```{python}
 df_pd = pd.DataFrame(
-    {
-        "id": [1, 1, 1, 2, 2, 2],
-        "sales": [4, 1, 2, 7, 6, 7],
-        "views": [3, 1, 2, 8, 6, 7]
-    }
+    {"id": [1, 1, 1, 2, 2, 2], "sales": [4, 1, 2, 7, 6, 7], "views": [3, 1, 2, 8, 6, 7]}
 )
 ```
 
@@ -107,11 +103,7 @@ The Polars equivalent:
 
 ```{python}
 df_pl = pl.DataFrame(
-    {
-        "id": [1, 1, 1, 2, 2, 2],
-        "sales": [4, 1, 2, 7, 6, 7],
-        "views": [3, 1, 2, 8, 6, 7]
-    }
+    {"id": [1, 1, 1, 2, 2, 2], "sales": [4, 1, 2, 7, 6, 7], "views": [3, 1, 2, 8, 6, 7]}
 )
 ```
 
@@ -155,18 +147,18 @@ df_pl
 The straightforward method most people will use:
 
 ```{python}
-df_pd.groupby('id').apply(
-    lambda df_pd: df_pd[df_pd['sales'] > df_pd['sales'].mean()]['views'].max(),
-    include_groups=False
+df_pd.groupby("id").apply(
+    lambda df_pd: df_pd[df_pd["sales"] > df_pd["sales"].mean()]["views"].max(),
+    include_groups=False,
 )
 ```
 
 Another option, but it requires 2 `groupby` expressions:
 
 ```{python}
-df_pd[
-    df_pd['sales'] > df_pd.groupby('id')['sales'].transform('mean')
-].groupby('id')['views'].max()
+df_pd[df_pd["sales"] > df_pd.groupby("id")["sales"].transform("mean")].groupby("id")[
+    "views"
+].max()
 ```
 
 A solution people are unlikely to come up with:
@@ -181,8 +173,8 @@ gb["result"].max()
 ### The solution in Polars
 
 ```{python}
-df_pl.group_by('id').agg(
-    pl.col('views').filter(pl.col('sales') > pl.mean('sales')).max()
+df_pl.group_by("id").agg(
+    pl.col("views").filter(pl.col("sales") > pl.mean("sales")).max()
 )
 ```
 
@@ -193,9 +185,9 @@ Much simpler ...
 ```{.python}
 %%timeit
 
-df_pd.groupby('id').apply(
-    lambda df_pd: df_pd[df_pd['sales'] > df_pd['sales'].mean()]['views'].max(),
-    include_groups=False
+df_pd.groupby("id").apply(
+    lambda df_pd: df_pd[df_pd["sales"] > df_pd["sales"].mean()]["views"].max(),
+    include_groups=False,
 )
 ```
 
@@ -208,9 +200,9 @@ The solution most people are likely to use is by far the slowest.
 ```{.python}
 %%timeit
 
-df_pd[
-    df_pd['sales'] > df_pd.groupby('id')['sales'].transform('mean')
-].groupby('id')['views'].max()
+df_pd[df_pd["sales"] > df_pd.groupby("id")["sales"].transform("mean")].groupby("id")[
+    "views"
+].max()
 ```
 
 ```
@@ -239,8 +231,8 @@ This is almost as fast as the best solution.
 ```{.python}
 %%timeit
 
-df_pl.group_by('id').agg(
-    pl.col('views').filter(pl.col('sales') > pl.mean('sales')).max()
+df_pl.group_by("id").agg(
+    pl.col("views").filter(pl.col("sales") > pl.mean("sales")).max()
 )
 ```
 
@@ -280,9 +272,10 @@ In his pandas course, Alex compares multiple methods and shows that [the best me
 First, let's load the packages we need and set the length of the series:
 
 ```{python}
-import pandas as pd
 import numpy as np
+import pandas as pd
 import polars as pl
+
 n = 10_000
 ```
 
@@ -292,7 +285,7 @@ With pandas:
 
 ```{python}
 df_pd = pd.DataFrame()
-df_pd["Count"] = np.arange(1, n+1)
+df_pd["Count"] = np.arange(1, n + 1)
 df_pd["FizzBuzz"] = df_pd["Count"].astype(str)
 df_pd.loc[df_pd["Count"] % 3 == 0, "FizzBuzz"] = "Fizz"
 df_pd.loc[df_pd["Count"] % 5 == 0, "FizzBuzz"] = "Buzz"
@@ -304,13 +297,17 @@ df_pd
 With Polars:
 
 ```{python}
-df_pl = pl.DataFrame({"Count": np.arange(1, n+1)})
+df_pl = pl.DataFrame({"Count": np.arange(1, n + 1)})
 df_pl.with_columns(pl.col("Count").cast(pl.String).alias("FizzBuzz"))
 df_pl = df_pl.with_columns(
-    pl.when(pl.col("Count") % 3 == 0).then(pl.lit("Fizz"))
-    .when(pl.col("Count") % 5 == 0).then(pl.lit("Buzz"))
-    .when(pl.col("Count") % 15 == 0).then(pl.lit("FizzBuzz"))
-    .otherwise(pl.col("Count")).alias("FizzBuzz")
+    pl.when(pl.col("Count") % 3 == 0)
+    .then(pl.lit("Fizz"))
+    .when(pl.col("Count") % 5 == 0)
+    .then(pl.lit("Buzz"))
+    .when(pl.col("Count") % 15 == 0)
+    .then(pl.lit("FizzBuzz"))
+    .otherwise(pl.col("Count"))
+    .alias("FizzBuzz")
 )
 
 df_pl
@@ -323,13 +320,17 @@ Let's make sure that the lazy Polars code gives us the same result:
 With the Polars lazy API:
 
 ```{python}
-df_pl_lazy = pl.LazyFrame({"Count": np.arange(1, n+1)})
+df_pl_lazy = pl.LazyFrame({"Count": np.arange(1, n + 1)})
 df_pl_lazy.with_columns(pl.col("Count").cast(pl.String).alias("FizzBuzz"))
 df_pl_lazy = df_pl_lazy.with_columns(
-    pl.when(pl.col("Count") % 3 == 0).then(pl.lit("Fizz"))
-    .when(pl.col("Count") % 5 == 0).then(pl.lit("Buzz"))
-    .when(pl.col("Count") % 15 == 0).then(pl.lit("FizzBuzz"))
-    .otherwise(pl.col("Count")).alias("FizzBuzz")
+    pl.when(pl.col("Count") % 3 == 0)
+    .then(pl.lit("Fizz"))
+    .when(pl.col("Count") % 5 == 0)
+    .then(pl.lit("Buzz"))
+    .when(pl.col("Count") % 15 == 0)
+    .then(pl.lit("FizzBuzz"))
+    .otherwise(pl.col("Count"))
+    .alias("FizzBuzz")
 )
 df_pl_lazy_collected = df_pl_lazy.collect()
 
@@ -344,7 +345,7 @@ pandas:
 %%timeit
 
 df_pd = pd.DataFrame()
-df_pd["Count"] = np.arange(1, n+1)
+df_pd["Count"] = np.arange(1, n + 1)
 df_pd["FizzBuzz"] = df_pd["Count"].astype(str)
 df_pd.loc[df_pd["Count"] % 3 == 0, "FizzBuzz"] = "Fizz"
 df_pd.loc[df_pd["Count"] % 5 == 0, "FizzBuzz"] = "Buzz"
@@ -360,13 +361,17 @@ Polars:
 ```{.python}
 %%timeit
 
-df_pl = pl.DataFrame({"Count": np.arange(1, n+1)})
+df_pl = pl.DataFrame({"Count": np.arange(1, n + 1)})
 df_pl.with_columns(pl.col("Count").cast(pl.String).alias("FizzBuzz"))
 df_pl.with_columns(
-    pl.when(pl.col("Count") % 3 == 0).then(pl.lit("Fizz"))
-    .when(pl.col("Count") % 5 == 0).then(pl.lit("Buzz"))
-    .when(pl.col("Count") % 15 == 0).then(pl.lit("FizzBuzz"))
-    .otherwise(pl.col("Count")).alias("FizzBuzz")
+    pl.when(pl.col("Count") % 3 == 0)
+    .then(pl.lit("Fizz"))
+    .when(pl.col("Count") % 5 == 0)
+    .then(pl.lit("Buzz"))
+    .when(pl.col("Count") % 15 == 0)
+    .then(pl.lit("FizzBuzz"))
+    .otherwise(pl.col("Count"))
+    .alias("FizzBuzz")
 )
 ```
 
@@ -379,13 +384,17 @@ Polars lazy API:
 ```{.python}
 %%timeit
 
-df_pl_lazy = pl.LazyFrame({"Count": np.arange(1, n+1)})
+df_pl_lazy = pl.LazyFrame({"Count": np.arange(1, n + 1)})
 df_pl_lazy.with_columns(pl.col("Count").cast(pl.String).alias("FizzBuzz"))
 df_pl_lazy = df_pl_lazy.with_columns(
-    pl.when(pl.col("Count") % 3 == 0).then(pl.lit("Fizz"))
-    .when(pl.col("Count") % 5 == 0).then(pl.lit("Buzz"))
-    .when(pl.col("Count") % 15 == 0).then(pl.lit("FizzBuzz"))
-    .otherwise(pl.col("Count")).alias("FizzBuzz")
+    pl.when(pl.col("Count") % 3 == 0)
+    .then(pl.lit("Fizz"))
+    .when(pl.col("Count") % 5 == 0)
+    .then(pl.lit("Buzz"))
+    .when(pl.col("Count") % 15 == 0)
+    .then(pl.lit("FizzBuzz"))
+    .otherwise(pl.col("Count"))
+    .alias("FizzBuzz")
 )
 df_pl_lazy_collected = df_pl_lazy.collect()
 ```
@@ -462,22 +471,30 @@ First, let's make sure that the code works.
 pandas:
 
 ```{python}
-df_pd = pd.read_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
+df_pd = pd.read_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
 df_pd.loc[df_pd["Category"] == "HISTORY"].shape
 ```
 
 Polars:
 
 ```{python}
-df_pl = pl.read_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
+df_pl = pl.read_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
 df_pl.filter(pl.col("Category") == "HISTORY").shape
 ```
 
 Polars lazy API:
 
 ```{python}
-df_pl_lazy = pl.scan_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
-df_pl_lazy_subset_collected = df_pl_lazy.filter(pl.col("Category") == "HISTORY").collect()
+df_pl_lazy = pl.scan_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
+df_pl_lazy_subset_collected = df_pl_lazy.filter(
+    pl.col("Category") == "HISTORY"
+).collect()
 df_pl_lazy_subset_collected.shape
 ```
 
@@ -494,7 +511,9 @@ pandas:
 ```{.python}
 %%timeit
 
-df_pd = pd.read_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
+df_pd = pd.read_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
 df_pd.loc[df_pd["Category"] == "HISTORY"].shape
 ```
 
@@ -507,7 +526,9 @@ Polars:
 ```{.python}
 %%timeit
 
-df_pl = pl.read_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
+df_pl = pl.read_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
 df_pl.filter(pl.col("Category") == "HISTORY").shape
 ```
 
@@ -522,7 +543,9 @@ Polars lazy API timing:
 ```{.python}
 %%timeit
 
-df_pl_lazy = pl.scan_csv("https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv")
+df_pl_lazy = pl.scan_csv(
+    "https://raw.githubusercontent.com/razoumov/publish/master/jeopardy.csv"
+)
 df_pl_lazy.filter(pl.col("Category") == "HISTORY").collect().shape
 ```
 
@@ -640,9 +663,7 @@ pandas can work with Parquet files but this can lead to issues due to the incons
 %%timeit
 
 # pandas
-sa_birds_pd = pd.read_parquet(
-    "sa_birds.parquet"
-)
+sa_birds_pd = pd.read_parquet("sa_birds.parquet")
 ```
 
 ```
@@ -653,9 +674,7 @@ sa_birds_pd = pd.read_parquet(
 %%timeit
 
 # Polars
-sa_birds_pl = pl.read_parquet(
-    "sa_birds.parquet"
-)
+sa_birds_pl = pl.read_parquet("sa_birds.parquet")
 ```
 
 ```
@@ -745,9 +764,9 @@ df_pl_lazy = pl.scan_parquet("sa_birds.parquet")
 Run a query on it (no impact on memory, LazyFrame returned instantly):
 
 ```{python}
-passer_df_lazy = df_pl_lazy.filter(
-    pl.col("genus") == "Passer"
-).select(pl.col("species")).unique()
+passer_df_lazy = (
+    df_pl_lazy.filter(pl.col("genus") == "Passer").select(pl.col("species")).unique()
+)
 ```
 
 ### Collect result

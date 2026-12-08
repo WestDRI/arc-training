@@ -41,13 +41,16 @@ Here is an example where writing your own kernels is not the way to go.
 This is how you would do this in NumPy:
 
 ```{.python filename="mse_np.py"}
-import numpy as np
 import timeit
+
+import numpy as np
+
 
 # Function to calculate MSE
 def mse_fn(y_true, y_pred):
     mse_out = np.mean((y_true - y_pred) ** 2)
     return mse_out
+
 
 # Let's create realistic dummy data:
 
@@ -92,10 +95,12 @@ What is happening here? The NumPy functions we are using (`np.mean`, subtraction
 import cupy as cp
 from cupyx.profiler import benchmark
 
+
 # Function to calculate MSE
 def mse_fn(y_true, y_pred):
-    mse_out = cp.mean((y_true - y_pred)**2)
+    mse_out = cp.mean((y_true - y_pred) ** 2)
     return mse_out
+
 
 # Dummy data
 n_samples = 10_000_000
@@ -155,13 +160,13 @@ import cupy as cp
 from cupyx.profiler import benchmark
 
 mse_kernel = cp.ReductionKernel(
-    'T y_pred, T y_true',
-    'T mse_out',
-    '(y_pred - y_true) * (y_pred - y_true)',
-    'a + b',
-    'mse_out = a / _in_ind.size()',
-    '0',
-    'mse_kernel'
+    "T y_pred, T y_true",
+    "T mse_out",
+    "(y_pred - y_true) * (y_pred - y_true)",
+    "a + b",
+    "mse_out = a / _in_ind.size()",
+    "0",
+    "mse_kernel",
 )
 
 # Dummy data
@@ -224,8 +229,10 @@ nano prime_np.py  # Use the text editor of your choice
 In it, we write a NumPy implementation of Alex's example:
 
 ```{.python filename="prime_np.py"}
-import numpy as np
 import timeit
+
+import numpy as np
+
 
 def primeFactorizationSum(n):
     num = n
@@ -249,13 +256,14 @@ def primeFactorizationSum(n):
         total += num
     return total
 
+
 n = 1_000_000
 A = np.empty(n - 1, dtype=np.int64)
 
 exec_time = timeit.timeit(
     "for i in range(0, n - 1): A[i] = primeFactorizationSum(i + 2)",
     number=20,
-    globals=globals()
+    globals=globals(),
 )
 
 print(f"Execution in {round(exec_time, 3)} s")
@@ -319,9 +327,11 @@ Twice as long!
 One option is to reformulate the code entirely to make use of CuPy array broadcasting and boolean masking:
 
 ```{.python filename="prime_cp.py"}
-import cupy as cp
 import math
+
+import cupy as cp
 from cupyx.profiler import benchmark
+
 
 def get_small_primes(limit):
     """Simple CPU sieve to get primes up to sqrt(N)"""
@@ -334,7 +344,9 @@ def get_small_primes(limit):
                 is_prime[i] = False
     return primes
 
+
 n = 1_000_000
+
 
 def primeFactorizationSum(n):
     # 1. Get primes up to sqrt(1,000,000) which is 1000.
@@ -357,18 +369,19 @@ def primeFactorizationSum(n):
 
         # Repeatedly divide out the prime and add to total where applicable
         for _ in range(max_iter):
-            mask = (nums % p == 0)      # Find all elements divisible by p
-            totals[mask] += p           # Add p to their totals
-            nums[mask] //= p            # Divide them by p
+            mask = nums % p == 0  # Find all elements divisible by p
+            totals[mask] += p  # Add p to their totals
+            nums[mask] //= p  # Divide them by p
 
     # 4. Any numbers left in 'nums' greater than 1 are primes themselves
     # (e.g. for number 14, after dividing by 2, 'nums' holds 7)
-    mask = (nums > 1)
+    mask = nums > 1
     totals[mask] += nums[mask]
     return totals
 
     # Wait for GPU to finish
     cp.cuda.Stream.null.synchronize()
+
 
 print(benchmark(primeFactorizationSum, (n,), n_repeat=20))
 print(f"Primes sum array: {primeFactorizationSum(n)}")
