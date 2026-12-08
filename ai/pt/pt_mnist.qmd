@@ -82,9 +82,9 @@ First, let's load the needed libraries:
 
 ```{python}
 import torch
+from matplotlib import pyplot as plt
 from torchvision import datasets
 from torchvision.transforms import v2
-from matplotlib import pyplot as plt
 ```
 
 The MNIST dataset already consists of a training and a testing set, so we don't have to split the data manually. Instead, we can directly create 2 different objects with the same function (`train=True` selects the train set and `train=False` selects the test set).
@@ -94,11 +94,13 @@ We will transform the raw data to tensors and normalize them using the mean and 
 So we first need to define a transformation:
 
 ```{python}
-transform = v2.Compose([
-    v2.ToImage(),
-    v2.ToDtype(torch.float32, scale=True),
-    v2.Normalize((0.1307,), (0.3081,))
-])
+transform = v2.Compose(
+    [
+        v2.ToImage(),
+        v2.ToDtype(torch.float32, scale=True),
+        v2.Normalize((0.1307,), (0.3081,)),
+    ]
+)
 ```
 
 `ToImage` converts the PIL image into an image tensor (with unsigned 8-bit integer pixel values), then `ToDtype` converts it to `float32` pixel values rescaled from the `[0, 255]` range to `[0, 1]` (the `scale=True` argument is what does the rescaling). This replaces the old `ToTensor` transform. Finally, `Normalize` standardizes each pixel with the mean and standard deviation passed as arguments.
@@ -121,17 +123,15 @@ Remember that `train=True` selects the training set of the MNIST.
 
 ```{.python}
 train_data = datasets.MNIST(
-    "~/projects/def-sponsor00/data",
-    train=True, download=True, transform=transform)
+    "~/projects/def-sponsor00/data", train=True, download=True, transform=transform
+)
 ```
 
 ```{python}
 #| echo: false
 #| output: false
 
-train_data = datasets.MNIST(
-    "data",
-    train=True, download=True, transform=transform)
+train_data = datasets.MNIST("data", train=True, download=True, transform=transform)
 ```
 
 #### Test data
@@ -144,16 +144,14 @@ train_data = datasets.MNIST(
 
 ```{.python}
 test_data = datasets.MNIST(
-    "~/projects/def-sponsor00/data",
-    train=False, transform=transform)
+    "~/projects/def-sponsor00/data", train=False, transform=transform
+)
 ```
 
 ```{python}
 #| echo: false
 
-test_data = datasets.MNIST(
-    "data",
-    train=False, transform=transform)
+test_data = datasets.MNIST("data", train=False, transform=transform)
 ```
 
 ## Exploring the data
@@ -255,7 +253,7 @@ And indeed, it matches the first label we explored earlier (`train_data[0][1]`).
 We can plot it with more details by showing the value of each pixel in the image. One little twist is that we need to pick a threshold value below which we print the pixel values in white otherwise they would not be visible (black on near black background). We also round the pixel values to one decimal digit so as not to clutter the result.
 
 ```{.python}
-imgplot = plt.figure(figsize = (12, 12))
+imgplot = plt.figure(figsize=(12, 12))
 sub = imgplot.add_subplot(111)
 sub.imshow(img, cmap="gray")
 width, height = img.shape
@@ -263,10 +261,13 @@ thresh = img.max() / 2.5
 for x in range(width):
     for y in range(height):
         val = round(img[x][y].item(), 1)
-        sub.annotate(str(val), xy=(y, x),
-                     horizontalalignment="center",
-                     verticalalignment="center",
-                     color="white" if img[x][y].item() < thresh else "black")
+        sub.annotate(
+            str(val),
+            xy=(y, x),
+            horizontalalignment="center",
+            verticalalignment="center",
+            color="white" if img[x][y].item() < thresh else "black",
+        )
 ```
 
 ![](img/mnist_digit_pixels.png)
@@ -282,15 +283,13 @@ So our last step in preparing the data is to pass it through `DataLoader`.
 #### Training data
 
 ```{.python}
-train_loader = torch.utils.data.DataLoader(
-    train_data, batch_size=20, shuffle=True)
+train_loader = torch.utils.data.DataLoader(train_data, batch_size=20, shuffle=True)
 ```
 
 #### Test data
 
 ```{.python}
-test_loader = torch.utils.data.DataLoader(
-    test_data, batch_size=20, shuffle=False)
+test_loader = torch.utils.data.DataLoader(test_data, batch_size=20, shuffle=False)
 ```
 
 ### Plot a batch of images with labels
@@ -309,7 +308,7 @@ Then, we can plot them:
 ```{.python}
 batchplot = plt.figure(figsize=(20, 5))
 for i in range(20):
-    sub = batchplot.add_subplot(2, 10, i+1, xticks=[], yticks=[])
+    sub = batchplot.add_subplot(2, 10, i + 1, xticks=[], yticks=[])
     sub.imshow(torch.squeeze(batchimg[i]), cmap="gray")
     sub.set_title(str(batchlabel[i].item()), fontsize=25)
 ```
@@ -329,10 +328,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+from torch.optim.lr_scheduler import StepLR
 from torch.utils.tensorboard import SummaryWriter
 from torchvision import datasets
 from torchvision.transforms import v2
-from torch.optim.lr_scheduler import StepLR
 ```
 
 The `torch.nn.functional` module contains all the functions of the `torch.nn` package. \
@@ -382,9 +381,15 @@ def train(model, device, train_loader, optimizer, epoch):
         loss.backward()
         optimizer.step()
         if batch_idx % 10 == 0:
-            print("Train Epoch: {} [{}/{} ({:.0f}%)]\tLoss: {:.6f}".format(
-                epoch, batch_idx * len(data), len(train_loader.dataset),
-                100. * batch_idx / len(train_loader), loss.item()))
+            print(
+                "Train Epoch: {} [{}/{} ({:.0f}%)]\tLoss: {:.6f}".format(
+                    epoch,
+                    batch_idx * len(data),
+                    len(train_loader.dataset),
+                    100.0 * batch_idx / len(train_loader),
+                    loss.item(),
+                )
+            )
 ```
 
 ### Define a testing function
@@ -407,9 +412,14 @@ def test(model, device, test_loader):
     test_loss /= len(test_loader.dataset)
 
     # Print a summary
-    print("\nTest set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)\n".format(
-        test_loss, correct, len(test_loader.dataset),
-        100. * correct / len(test_loader.dataset)))
+    print(
+        "\nTest set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)\n".format(
+            test_loss,
+            correct,
+            len(test_loader.dataset),
+            100.0 * correct / len(test_loader.dataset),
+        )
+    )
 ```
 
 ### Define a function to run the network
@@ -419,22 +429,27 @@ def main():
     epochs = 1
     torch.manual_seed(1)
     # Pick the accelerator if there is one, otherwise the CPU
-    device = (torch.accelerator.current_accelerator()
-              if torch.accelerator.is_available() else torch.device("cpu"))
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
 
-    transform = v2.Compose([
-        v2.ToImage(),
-        v2.ToDtype(torch.float32, scale=True),
-        v2.Normalize((0.1307,), (0.3081,))
-    ])
+    transform = v2.Compose(
+        [
+            v2.ToImage(),
+            v2.ToDtype(torch.float32, scale=True),
+            v2.Normalize((0.1307,), (0.3081,)),
+        ]
+    )
 
     train_data = datasets.MNIST(
-        "~/projects/def-sponsor00/data",
-        train=True, download=True, transform=transform)
+        "~/projects/def-sponsor00/data", train=True, download=True, transform=transform
+    )
 
     test_data = datasets.MNIST(
-        "~/projects/def-sponsor00/data",
-        train=False, transform=transform)
+        "~/projects/def-sponsor00/data", train=False, transform=transform
+    )
 
     train_loader = torch.utils.data.DataLoader(train_data, batch_size=64)
     test_loader = torch.utils.data.DataLoader(test_data, batch_size=1000)
@@ -577,12 +592,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+from torch.optim.lr_scheduler import StepLR
 from torch.utils.tensorboard import SummaryWriter
 from torchvision import datasets
 from torchvision.transforms import v2
-from torch.optim.lr_scheduler import StepLR
 
 writer = SummaryWriter()
+
 
 class Net(nn.Module):
     def __init__(self):
@@ -598,6 +614,7 @@ class Net(nn.Module):
         output = F.log_softmax(x, dim=1)
         return output
 
+
 def train(model, device, train_loader, optimizer, epoch):
     model.train()
     for batch_idx, (data, target) in enumerate(train_loader):
@@ -609,9 +626,16 @@ def train(model, device, train_loader, optimizer, epoch):
         loss.backward()
         optimizer.step()
         if batch_idx % 10 == 0:
-            print("Train Epoch: {} [{}/{} ({:.0f}%)]\tLoss: {:.6f}".format(
-                epoch, batch_idx * len(data), len(train_loader.dataset),
-                100. * batch_idx / len(train_loader), loss.item()))
+            print(
+                "Train Epoch: {} [{}/{} ({:.0f}%)]\tLoss: {:.6f}".format(
+                    epoch,
+                    batch_idx * len(data),
+                    len(train_loader.dataset),
+                    100.0 * batch_idx / len(train_loader),
+                    loss.item(),
+                )
+            )
+
 
 def test(model, device, test_loader):
     model.eval()
@@ -627,30 +651,41 @@ def test(model, device, test_loader):
 
     test_loss /= len(test_loader.dataset)
 
-    print("\nTest set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)\n".format(
-        test_loss, correct, len(test_loader.dataset),
-        100. * correct / len(test_loader.dataset)))
+    print(
+        "\nTest set: Average loss: {:.4f}, Accuracy: {}/{} ({:.0f}%)\n".format(
+            test_loss,
+            correct,
+            len(test_loader.dataset),
+            100.0 * correct / len(test_loader.dataset),
+        )
+    )
+
 
 def main():
     epochs = 10  # don't forget to change the number of epochs
     torch.manual_seed(1)
     # Pick the accelerator if there is one, otherwise the CPU
-    device = (torch.accelerator.current_accelerator()
-              if torch.accelerator.is_available() else torch.device("cpu"))
+    device = (
+        torch.accelerator.current_accelerator()
+        if torch.accelerator.is_available()
+        else torch.device("cpu")
+    )
 
-    transform = v2.Compose([
-        v2.ToImage(),
-        v2.ToDtype(torch.float32, scale=True),
-        v2.Normalize((0.1307,), (0.3081,))
-    ])
+    transform = v2.Compose(
+        [
+            v2.ToImage(),
+            v2.ToDtype(torch.float32, scale=True),
+            v2.Normalize((0.1307,), (0.3081,)),
+        ]
+    )
 
     train_data = datasets.MNIST(
-        "~/projects/def-sponsor00/data",
-        train=True, download=True, transform=transform)
+        "~/projects/def-sponsor00/data", train=True, download=True, transform=transform
+    )
 
     test_data = datasets.MNIST(
-        "~/projects/def-sponsor00/data",
-        train=False, transform=transform)
+        "~/projects/def-sponsor00/data", train=False, transform=transform
+    )
 
     train_loader = torch.utils.data.DataLoader(train_data, batch_size=64)
     test_loader = torch.utils.data.DataLoader(test_data, batch_size=1000)
@@ -662,6 +697,7 @@ def main():
         train(model, device, train_loader, optimizer, epoch)
         test(model, device, test_loader)
         scheduler.step()
+
 
 main()
 
