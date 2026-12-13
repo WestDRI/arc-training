@@ -2,7 +2,7 @@
 
 Run it, with uv, from the directory that holds metadata.parquet and the checkpoints/ directory:
 
-    uv run nabirds_train.py <path_to_bird_image>
+    uv run nabirds_infer.py <path_to_bird_image>
 
 The model was trained on images cropped tightly around the bird: crop your image around the bird
 before passing it.

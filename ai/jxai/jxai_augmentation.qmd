@@ -172,14 +172,17 @@ Never set augmentation parameters blindly. Visualize some tests to ensure the da
 Packages and modules necessary for this section:
 
 ```{python}
-# for the image augmentation functions
 # to wrap the long photographer names in the figure titles
 import textwrap
 
+# for the image augmentation functions
 import dm_pix as pix
 
 # for the transformations of the DataLoader
 import grain.python as grain
+
+# to compile the image augmentation functions
+import jax
 
 # for JAX arrays
 import jax.numpy as jnp
@@ -382,6 +385,8 @@ key, subkey1, subkey2, subkey3 = random.split(key, num=4)
 
 Each random function of PIX needs a key. Each of our transformations will thus get its own key when it is created. Since a key must never be reused, the transformation then splits its key at every call: each image gets its own crop position, flip decision, contrast factor, and gamma.
 
+PIX functions are made to be used inside JIT-compiled code. Called as they are, they are very slow: their elementary operations are sent to the device one by one and some code is compiled again at every call (on my machine, `random_flip_left_right` takes about 40 ms per image that way). [`jax.jit`](https://docs.jax.dev/en/latest/_autosummary/jax.jit.html#jax.jit) returns a compiled version of a function: the first call compiles it and the next calls reuse the compiled code. So each of our transformations compiles its PIX function once, when it is created, and its `map()` method calls the compiled function. Loading a batch of 8 images is about 10 times faster.
+
 Random crop:
 
 ```{python}
@@ -392,11 +397,14 @@ key, subkey1 = random.split(key)
 class RandomCrop(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        # (crop_sizes has to be a static argument: PIX uses its values in Python)
+        self.crop = jax.jit(pix.random_crop, static_argnames="crop_sizes")
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_crop(
+        element["img"] = self.crop(
             key=subkey,
             image=element["img"],
             crop_sizes=(224, 224, 3),
@@ -413,14 +421,13 @@ key, subkey2 = random.split(key)
 class RandomFlip(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.flip = jax.jit(pix.random_flip_left_right)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_flip_left_right(
-            key=subkey,
-            image=element["img"],
-        )
+        element["img"] = self.flip(key=subkey, image=element["img"])
         return element
 ```
 
@@ -433,11 +440,13 @@ key, subkey3 = random.split(key)
 class RandomContrast(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.contrast = jax.jit(pix.random_contrast)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_contrast(
+        element["img"] = self.contrast(
             key=subkey,
             image=element["img"],
             lower=0.8,
@@ -455,11 +464,13 @@ key, subkey4 = random.split(key)
 class RandomGamma(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.gamma = jax.jit(pix.random_gamma)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_gamma(
+        element["img"] = self.gamma(
             key=subkey,
             image=element["img"],
             min_gamma=0.6,

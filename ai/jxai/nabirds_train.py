@@ -76,11 +76,14 @@ class ToFloat(grain.MapTransform):
 class RandomCrop(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        # (crop_sizes has to be a static argument: PIX uses its values in Python)
+        self.crop = jax.jit(pix.random_crop, static_argnames="crop_sizes")
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_crop(
+        element["img"] = self.crop(
             key=subkey,
             image=element["img"],
             crop_sizes=(224, 224, 3),
@@ -91,25 +94,26 @@ class RandomCrop(grain.MapTransform):
 class RandomFlip(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.flip = jax.jit(pix.random_flip_left_right)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_flip_left_right(
-            key=subkey,
-            image=element["img"],
-        )
+        element["img"] = self.flip(key=subkey, image=element["img"])
         return element
 
 
 class RandomContrast(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.contrast = jax.jit(pix.random_contrast)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_contrast(
+        element["img"] = self.contrast(
             key=subkey,
             image=element["img"],
             lower=0.8,
@@ -121,11 +125,13 @@ class RandomContrast(grain.MapTransform):
 class RandomGamma(grain.MapTransform):
     def __init__(self, key):
         self.key = key
+        # A PIX function is slow when it is called as is: we compile it once, here
+        self.gamma = jax.jit(pix.random_gamma)
 
     def map(self, element):
         # A fresh subkey for each image: a key must never be reused
         self.key, subkey = random.split(self.key)
-        element["img"] = pix.random_gamma(
+        element["img"] = self.gamma(
             key=subkey,
             image=element["img"],
             min_gamma=0.6,
@@ -403,8 +409,7 @@ def train_step(
     imgs: np.ndarray,
     species_id: np.ndarray,
 ):
-    # Convert np.ndarray to jax.Array on GPU
-    imgs = jnp.array(imgs)
+    # jax.jit moves the NumPy batch to the device when the function is called
     species = jnp.array(species_id, dtype=jnp.int32)
 
     grad_fn = nnx.value_and_grad(compute_losses_and_logits, has_aux=True)
@@ -422,8 +427,7 @@ def eval_step(
     imgs: np.ndarray,
     species_id: np.ndarray,
 ):
-    # Convert np.ndarray to jax.Array on GPU
-    imgs = jnp.array(imgs)
+    # jax.jit moves the NumPy batch to the device when the function is called
     species = jnp.array(species_id, dtype=jnp.int32)
     loss, logits = compute_losses_and_logits(model, imgs, species)
 
