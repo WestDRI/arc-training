@@ -113,6 +113,7 @@ Alternative methods to get the data:
 
 ```{.python}
 from datasets import load_dataset
+
 dataset = load_dataset("allenai/scifact")
 ```
 
@@ -186,8 +187,7 @@ Measures how well a system places the most relevant items within the first 10 re
 
 ```{.python}
 def ndcg_at_k(ranked, qrels, k=10):
-    dcg = sum(qrels.get(d, 0) / np.log2(r + 2)
-              for r, d in enumerate(ranked[:k]))
+    dcg = sum(qrels.get(d, 0) / np.log2(r + 2) for r, d in enumerate(ranked[:k]))
     ideal = sorted(qrels.values(), reverse=True)[:k]
     idcg = sum(g / np.log2(r + 2) for r, g in enumerate(ideal))
     return dcg / idcg if idcg else 0.0
@@ -217,11 +217,13 @@ import json
 import re
 
 import numpy as np
+
 # https://github.com/ollama/ollama-python
 import ollama
 import torch
 import torch.nn.functional as F
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
 # https://github.com/dorianbrown/rank_bm25
 from rank_bm25 import BM25Okapi
 from torch.utils.data import Dataset
@@ -296,6 +298,7 @@ def tokenize(text):
     """Crude but sufficient: lowercase alphanumeric tokens."""
     return re.findall(r"[a-z0-9]+", text.lower())
 
+
 # Build the index
 bm25 = BM25Okapi([tokenize(full_text[d]) for d in docs])
 
@@ -362,12 +365,12 @@ ollama serve
 def embed(texts, model, batch=64):
     out = []
     for i in range(0, len(texts), batch):
-        out.extend(ollama.embed(model=model,
-                                input=texts[i:i+batch])["embeddings"])
+        out.extend(ollama.embed(model=model, input=texts[i : i + batch])["embeddings"])
     emb = np.asarray(out, dtype=np.float32)
     # L2-normalization
     emb /= np.linalg.norm(emb, axis=1, keepdims=True)  # unit vectors
     return emb
+
 
 doc_emb = embed([full_text[d] for d in docs], model)
 ```
@@ -424,6 +427,7 @@ Fuse two rankings by rank position, no score calibration needed [@10.1145/157194
 
 ```{.python}
 RRF_K = 60  # classic constant (Cormack et al. 2009)
+
 
 def rrf(rankings):
     fused = {}
@@ -501,12 +505,14 @@ resp = ollama.chat(
     model=model,
     messages=[
         {"role": "system", "content": "You are a search reranker."},
-        {"role": "user", "content":
-            f"Query: {query}\n\nDocuments:\n{listing}\n\n"
+        {
+            "role": "user",
+            "content": f"Query: {query}\n\nDocuments:\n{listing}\n\n"
             "Rank the documents by relevance to the query. "
-            "Reply with the document numbers, most relevant first."},
+            "Reply with the document numbers, most relevant first.",
+        },
     ],
-    format=RERANK_FORMAT,   # JSON schema: {"ranking": [integers]}
+    format=RERANK_FORMAT,  # JSON schema: {"ranking": [integers]}
     options={"temperature": 0, "num_predict": 200, "num_ctx": 16384},
 )
 ```
@@ -542,10 +548,9 @@ The reply is text: code has to turn it into a ranking
 ```{.python}
 try:
     nums = json.loads(resp["message"]["content"])["ranking"]
-    ranked = [shortlist[n - 1] for n in nums
-              if 1 <= n <= len(shortlist)]
-except (ValueError, KeyError, IndexError):
-    ranked = shortlist   # fallback: keep the retriever order
+    ranked = [shortlist[n - 1] for n in nums if 1 <= n <= len(shortlist)]
+except ValueError, KeyError, IndexError:
+    ranked = shortlist  # fallback: keep the retriever order
 ```
 
 :::{.note}
@@ -564,13 +569,15 @@ resp = ollama.chat(
     model=model,
     messages=[
         {"role": "system", "content": "You are a search reranker."},
-        {"role": "user", "content":
-            f"Query: {query}\n\nDocuments:\n{listing}\n\n"
+        {
+            "role": "user",
+            "content": f"Query: {query}\n\nDocuments:\n{listing}\n\n"
             f"There are {len(shortlist)} documents, numbered "
             f"1 to {len(shortlist)}. Reply with the 10 most relevant "
-            "document numbers, most relevant first."},
+            "document numbers, most relevant first.",
+        },
     ],
-    format=RERANK_FORMAT,   # JSON schema: {"ranking": [integers]}
+    format=RERANK_FORMAT,  # JSON schema: {"ranking": [integers]}
     options={"temperature": 0, "num_predict": 200, "num_ctx": 16384},
 )
 ```
@@ -627,12 +634,15 @@ resp = ollama.chat(
     model=model,
     messages=[
         {"role": "system", "content": "You are a search reranker."},
-        {"role": "user", "content":
-            f"Claim: {query}\n\nAbstract: {full_text[d]}\n\n"
+        {
+            "role": "user",
+            "content": f"Claim: {query}\n\nAbstract: {full_text[d]}\n\n"
             "Is this abstract relevant to the claim? "
-            "Answer with exactly one word: yes or no."},
+            "Answer with exactly one word: yes or no.",
+        },
     ],
-    logprobs=True, top_logprobs=10,
+    logprobs=True,
+    top_logprobs=10,
     options={"temperature": 0, "num_predict": 1, "num_ctx": 2048},
 )
 ```
@@ -640,11 +650,10 @@ resp = ollama.chat(
 ## The score {.center}
 
 ```{.python}
-lp = {e["token"]: e["logprob"]
-      for e in resp["logprobs"][0]["top_logprobs"]}
+lp = {e["token"]: e["logprob"] for e in resp["logprobs"][0]["top_logprobs"]}
 
 yes = max(lp[t] for t in ("yes", "Yes", " yes"))
-no  = max(lp[t] for t in ("no", "No", " no"))
+no = max(lp[t] for t in ("no", "No", " no"))
 
 score = np.exp(yes) / (np.exp(yes) + np.exp(no))  # P(yes)
 ```
@@ -750,16 +759,28 @@ digraph LoRA {
 ## The code {.center}
 
 ```{.python}
-bnb = BitsAndBytesConfig(load_in_4bit=True,
-                         bnb_4bit_quant_type="nf4")
+bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4")
 model = AutoModelForCausalLM.from_pretrained(
-    "unsloth/Llama-3.2-3B-Instruct",
-    quantization_config=bnb, device_map={"": 0})
+    "unsloth/Llama-3.2-3B-Instruct", quantization_config=bnb, device_map={"": 0}
+)
 model = prepare_model_for_kbit_training(model)
-model = get_peft_model(model, LoraConfig(
-    r=16, lora_alpha=32, lora_dropout=0.05,
-    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                    "gate_proj", "up_proj", "down_proj"]))
+model = get_peft_model(
+    model,
+    LoraConfig(
+        r=16,
+        lora_alpha=32,
+        lora_dropout=0.05,
+        target_modules=[
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+    ),
+)
 ```
 
 ## Results {.center}

@@ -87,38 +87,49 @@ bm25 = BM25Okapi([tok_text(full_text[d]) for d in docs])
 # --- The 50 evaluation queries & shortlists (identical to run04/run05) -------------
 
 eval_qids = [
-    q for q in qrels["test"]
+    q
+    for q in qrels["test"]
     if q in queries and any(d in corpus for d in qrels["test"][q])
 ]
 llm_qids = sorted(eval_qids)[:50]
 E = np.load(CACHE / f"mxbai-embed-large-{len(docs)}.npy")  # doc order == docs
 shortlists = {}
 for qid in llm_qids:
-    bm25_top = [docs[i] for i in
-                np.argsort(-bm25.get_scores(tok_text(queries[qid])))][:K]
+    bm25_top = [docs[i] for i in np.argsort(-bm25.get_scores(tok_text(queries[qid])))][
+        :K
+    ]
     q = np.asarray(
         ollama.embed(
             model="mxbai-embed-large",
-            input=["Represent this sentence for searching relevant passages: "
-                   + queries[qid]],
-        )["embeddings"][0], dtype=np.float32)
+            input=[
+                "Represent this sentence for searching relevant passages: "
+                + queries[qid]
+            ],
+        )["embeddings"][0],
+        dtype=np.float32,
+    )
     q /= np.linalg.norm(q)
-    shortlists[qid] = list(dict.fromkeys(
-        bm25_top + [docs[i] for i in np.argsort(-(E @ q))][:K]))
+    shortlists[qid] = list(
+        dict.fromkeys(bm25_top + [docs[i] for i in np.argsort(-(E @ q))][:K])
+    )
 ollama.embed(model="mxbai-embed-large", input=["."], keep_alive=0)  # free GPU
 
 
 # --- Training examples: the pointwise prompt, answered from the train qrels --------
 
+
 def user_msg(query, doc):
-    return (f"Claim: {query}\n\nAbstract: {doc_text[doc]}\n\n"
-            "Is this abstract relevant to the claim? "
-            "Answer with exactly one word: yes or no.")
+    return (
+        f"Claim: {query}\n\nAbstract: {doc_text[doc]}\n\n"
+        "Is this abstract relevant to the claim? "
+        "Answer with exactly one word: yes or no."
+    )
 
 
 train_pairs = []  # (qid, doc, label)
 train_qids = [
-    q for q in qrels["train"]
+    q
+    for q in qrels["train"]
     if q in queries and any(d in corpus for d in qrels["train"][q])
 ]
 rng = np.random.default_rng(42)
@@ -131,15 +142,20 @@ for qid in train_qids:
     negatives = [d for d in ranked if d not in gold][: N_NEG * max(len(gold), 1)]
     for d in negatives:
         train_pairs.append((qid, d, 0))
-print(f"training examples: {len(train_pairs)}"
-      f" ({sum(l for _, _, l in train_pairs)} yes)", flush=True)
+print(
+    f"training examples: {len(train_pairs)} ({sum(l for _, _, l in train_pairs)} yes)",
+    flush=True,
+)
 
 tok = AutoTokenizer.from_pretrained(BASE)
 tok.padding_side = "right"
-YES_IDS = [tok(s, add_special_tokens=False)["input_ids"][0]
-           for s in (" yes", "Yes", "yes", " Yes")]
-NO_IDS = [tok(s, add_special_tokens=False)["input_ids"][0]
-          for s in (" no", "No", "no", " No")]
+YES_IDS = [
+    tok(s, add_special_tokens=False)["input_ids"][0]
+    for s in (" yes", "Yes", "yes", " Yes")
+]
+NO_IDS = [
+    tok(s, add_special_tokens=False)["input_ids"][0] for s in (" no", "No", "no", " No")
+]
 assert not set(YES_IDS) & set(NO_IDS)
 # train on "Yes"/"No": the base model refuses " yes" (untrained CE ~23 vs ~3)
 yes_id, no_id = YES_IDS[1], NO_IDS[1]
@@ -152,9 +168,12 @@ class Pairs(Dataset):
     def __getitem__(self, i):
         qid, d, label = train_pairs[i]
         prompt = tok.apply_chat_template(
-            [{"role": "system", "content": SYSTEM},
-             {"role": "user", "content": user_msg(queries[qid], d)}],
-            add_generation_prompt=True, return_dict=False,
+            [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": user_msg(queries[qid], d)},
+            ],
+            add_generation_prompt=True,
+            return_dict=False,
         )
         ids = prompt + [yes_id if label else no_id]
         return {"input_ids": ids, "labels": [-100] * (len(ids) - 1) + [ids[-1]]}
@@ -165,13 +184,17 @@ def collate(batch):
     maxlen = max(len(b["input_ids"]) for b in batch)
     return {
         "input_ids": torch.tensor(
-            [b["input_ids"] + [pad] * (maxlen - len(b["input_ids"]))
-             for b in batch]),
+            [b["input_ids"] + [pad] * (maxlen - len(b["input_ids"])) for b in batch]
+        ),
         "labels": torch.tensor(
-            [b["labels"] + [-100] * (maxlen - len(b["labels"])) for b in batch]),
+            [b["labels"] + [-100] * (maxlen - len(b["labels"])) for b in batch]
+        ),
         "attention_mask": torch.tensor(
-            [[1] * len(b["input_ids"]) + [0] * (maxlen - len(b["input_ids"]))
-             for b in batch]),
+            [
+                [1] * len(b["input_ids"]) + [0] * (maxlen - len(b["input_ids"]))
+                for b in batch
+            ]
+        ),
     }
 
 
@@ -184,37 +207,58 @@ bnb = BitsAndBytesConfig(
     bnb_4bit_compute_dtype=torch.float32,  # fp16 compute: nan gradients
 )
 model = AutoModelForCausalLM.from_pretrained(
-    BASE, quantization_config=bnb, device_map={"": 0},
-    dtype=torch.float16, attn_implementation="sdpa",
+    BASE,
+    quantization_config=bnb,
+    device_map={"": 0},
+    dtype=torch.float16,
+    attn_implementation="sdpa",
 )
 model = prepare_model_for_kbit_training(model)
-model = get_peft_model(model, LoraConfig(
-    r=16, lora_alpha=32, lora_dropout=0.05, bias="none",
-    task_type="CAUSAL_LM",
-    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                    "gate_proj", "up_proj", "down_proj"],
-))
+model = get_peft_model(
+    model,
+    LoraConfig(
+        r=16,
+        lora_alpha=32,
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+        target_modules=[
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+    ),
+)
 model.print_trainable_parameters()
 
 with torch.no_grad():  # sanity: untrained answer-token loss should be ~3
     b = collate([Pairs()[i] for i in range(2)])
     labels = b["labels"].cuda()
-    logits = model(input_ids=b["input_ids"].cuda(),
-                   attention_mask=b["attention_mask"].cuda()).logits
+    logits = model(
+        input_ids=b["input_ids"].cuda(), attention_mask=b["attention_mask"].cuda()
+    ).logits
     idx = (labels != -100).int().argmax(dim=1)
     rows = torch.arange(len(idx), device=logits.device)
     pred = logits[rows, idx - 1].float()
-    print(f"sanity: logits [{float(pred.min()):.1f}, {float(pred.max()):.1f}]"
-          f" | untrained CE {float(F.cross_entropy(pred, labels[rows, idx])):.2f}",
-          flush=True)
+    print(
+        f"sanity: logits [{float(pred.min()):.1f}, {float(pred.max()):.1f}]"
+        f" | untrained CE {float(F.cross_entropy(pred, labels[rows, idx])):.2f}",
+        flush=True,
+    )
+
 
 class AnswerTrainer(Trainer):
     """Cross-entropy on the answer token only. The default causal-LM loss
     materializes full-vocab fp32 logits for every position - more than the
     6 GiB GPU can hold next to the model."""
 
-    def compute_loss(self, model, inputs, return_outputs=False,
-                     num_items_in_batch=None):
+    def compute_loss(
+        self, model, inputs, return_outputs=False, num_items_in_batch=None
+    ):
         labels = inputs.pop("labels")
         logits = model(**inputs).logits
         idx = (labels != -100).int().argmax(dim=1)  # answer token position
@@ -245,8 +289,9 @@ args = TrainingArguments(
     report_to=[],
     seed=42,
 )
-AnswerTrainer(model=model, train_dataset=Pairs(), args=args,
-              data_collator=collate).train()
+AnswerTrainer(
+    model=model, train_dataset=Pairs(), args=args, data_collator=collate
+).train()
 model.eval()
 model.save_pretrained(SRC / "lora_reranker" / "adapter")  # LoRA weights only
 print("adapter saved", flush=True)
@@ -254,14 +299,18 @@ print("adapter saved", flush=True)
 
 # --- Same evaluation as run05: P(yes) on the first answer token --------------------
 
+
 @torch.no_grad()
 def p_yes(query, batch_docs):
     """P(yes)/(P(yes)+P(no)) per document, batched."""
     prompts = [
         tok.apply_chat_template(
-            [{"role": "system", "content": SYSTEM},
-             {"role": "user", "content": user_msg(query, d)}],
-            add_generation_prompt=True, return_dict=False,
+            [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": user_msg(query, d)},
+            ],
+            add_generation_prompt=True,
+            return_dict=False,
         )
         for d in batch_docs
     ]
@@ -286,7 +335,7 @@ eval_qids = llm_qids[:5] if SMOKE else llm_qids
 for n, qid in enumerate(eval_qids):
     sl = shortlists[qid]
     scores = np.concatenate(
-        [p_yes(queries[qid], sl[i:i + BATCH]) for i in range(0, len(sl), BATCH)]
+        [p_yes(queries[qid], sl[i : i + BATCH]) for i in range(0, len(sl), BATCH)]
     )
     order = np.argsort(-scores, kind="stable")
     ndcg.append(ndcg_at_k([sl[i] for i in order], qrels["test"][qid]))
@@ -295,8 +344,10 @@ for n, qid in enumerate(eval_qids):
         print(f"  query {n + 1}: {queries[qid][:60]!r}", flush=True)
         for i in order[:3]:
             mark = " <- gold" if sl[i] in gold else ""
-            print(f"    P(yes) {scores[i]:.2f}  {full_text[sl[i]][:60]!r}{mark}",
-                  flush=True)
+            print(
+                f"    P(yes) {scores[i]:.2f}  {full_text[sl[i]][:60]!r}{mark}",
+                flush=True,
+            )
 eval_time = time.perf_counter() - t0
 mean_ndcg = float(np.mean(ndcg))
 print(
@@ -305,9 +356,15 @@ print(
     f" {len(eval_qids)} queries)",
     flush=True,
 )
-(HERE / "results" / "run06_results_lora.json").write_text(json.dumps(
-    [{"method": "4 llama3.2 3B + LoRA pointwise on mxbai+BM25 top-10",
-      "ndcg10": mean_ndcg,
-      "search_ms": 1000 * eval_time / len(eval_qids)}],
-    indent=2,
-))
+(HERE / "results" / "run06_results_lora.json").write_text(
+    json.dumps(
+        [
+            {
+                "method": "4 llama3.2 3B + LoRA pointwise on mxbai+BM25 top-10",
+                "ndcg10": mean_ndcg,
+                "search_ms": 1000 * eval_time / len(eval_qids),
+            }
+        ],
+        indent=2,
+    )
+)

@@ -50,8 +50,7 @@ def ndcg_at_k(ranked, qrels, k=K):
 
 def p_yes(resp) -> float:
     """P(yes)/(P(yes)+P(no)) from the first generated token's top logprobs."""
-    lp = {e["token"]: e["logprob"]
-          for e in resp["logprobs"][0]["top_logprobs"]}
+    lp = {e["token"]: e["logprob"] for e in resp["logprobs"][0]["top_logprobs"]}
     yes = max((lp[t] for t in YES if t in lp), default=None)
     no = max((lp[t] for t in NO if t in lp), default=None)
     if yes is None and no is None:
@@ -92,9 +91,13 @@ tok = lambda s: re.findall(r"[a-z0-9]+", s.lower())
 bm25 = BM25Okapi([tok(full_text[d]) for d in docs])
 
 dense_model = max(
-    (r for r in json.loads((HERE / "results" / "results.json").read_text())
-     if "rerank" not in r["method"] and "BM25" not in r["method"]
-     and "hybrid" not in r["method"]),
+    (
+        r
+        for r in json.loads((HERE / "results" / "results.json").read_text())
+        if "rerank" not in r["method"]
+        and "BM25" not in r["method"]
+        and "hybrid" not in r["method"]
+    ),
     key=lambda r: r["ndcg10"],
 )["method"].split()[1]
 E = np.load(CACHE / f"{dense_model}-{len(docs)}.npy")  # doc order == docs
@@ -103,9 +106,11 @@ shortlists = {}
 for qid in llm_qids:
     bm25_top = [docs[i] for i in np.argsort(-bm25.get_scores(tok(queries[qid])))][:K]
     q = np.asarray(
-        ollama.embed(model=dense_model,
-                     input=[QUERY_PREFIX.get(dense_model, "") + queries[qid]])
-        ["embeddings"][0], dtype=np.float32)
+        ollama.embed(
+            model=dense_model, input=[QUERY_PREFIX.get(dense_model, "") + queries[qid]]
+        )["embeddings"][0],
+        dtype=np.float32,
+    )
     q /= np.linalg.norm(q)
     dense_top = [docs[i] for i in np.argsort(-(E @ q))][:K]
     shortlists[qid] = list(dict.fromkeys(bm25_top + dense_top))
@@ -115,6 +120,7 @@ for m in (dense_model,):  # free the GPU for the LLMs
 
 
 # --- Era 4, take 2: score, don't generate ---------------------------------------
+
 
 def pointwise(model: str, query: str, shortlist: list[str]) -> list[str]:
     """Rank the shortlist by the model's P(yes), ties keep retriever order."""
@@ -181,4 +187,6 @@ for llm in LLM_MODELS:
         flush=True,
     )
 
-Path(HERE / "results" / "run05_results_pointwise.json").write_text(json.dumps(RESULTS, indent=2))
+Path(HERE / "results" / "run05_results_pointwise.json").write_text(
+    json.dumps(RESULTS, indent=2)
+)
