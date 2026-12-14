@@ -173,7 +173,11 @@ def main():
             if val_acc > best_acc:
                 best_acc, best_epoch, wait = val_acc, epoch, 0
                 torch.save(
-                    {"model_state_dict": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+                    {
+                        "model_state_dict": model.state_dict(),
+                        "epoch": epoch,
+                        "val_acc": val_acc,
+                    },
                     "data/best.pt",
                 )
                 marker = " *"
