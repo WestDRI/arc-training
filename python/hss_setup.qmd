@@ -1,0 +1,320 @@
+---
+title: Software installation
+author: Marie-Hélène Burle
+---
+
+:::{.def}
+
+Over the years, there have been many tools that have allowed to manage Python versions, projects, virtual environments, and packages. Nowadays, the best tool, by far, is [uv](https://github.com/astral-sh/uv). This is what we will use in this course to install Python, create a project, and install the packages we need.
+
+*Note that uv is not supported on the Alliance supercomputers. Instructions specific to the clusters are given at the end.*
+
+:::
+
+## Installing uv
+
+First, we need to install uv.
+
+::: {.panel-tabset}
+
+### Linux/macOS
+
+Launch a terminal (on macOS it is called [Terminal]{.codelike}) and run:
+
+```{.bash}
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### Windows
+
+Launch [PowerShell]{.codelike} and run:
+
+```{.bash}
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+:::
+
+:::{.note}
+
+There are [alternative installation options](https://docs.astral.sh/uv/getting-started/installation/), for instance for those who prefer to use Homebrew (macOS) or their package manager (Linux).
+
+:::
+
+## Managing Python versions
+
+We obviously need Python. Many of you will already have Python on your machine, but probably from different versions, and some of you may not have it. For this course, we will use Python 3.14.
+
+Of course, Python can be downloaded without using uv by going to the [official download page](https://www.python.org/downloads/), but [uv](https://docs.astral.sh/uv/guides/install-python/) makes it really easy to manage multiple versions and it is useful to know how to use it.
+
+[For all uv commands, Windows users should use [PowerShell]{.codelike}, macOS users should use [Terminal]{.codelike}, and Linux users should use the terminal emulator of their choice.]{.emph}
+
+To see what Python versions you might have on your machine, run:
+
+```{.bash}
+uv python list
+```
+
+If you already have Python 3.14, you are set. If not, install it with:
+
+```{.bash}
+uv python install 3.14
+```
+
+## uv projects
+
+### Virtual environments
+
+Python has so many packages (which have their own dependencies, that is package that they need to function and that get installed alongside them) that if you install *all* the packages for *all* your project in the same place, there is a good chance that, eventually, there will be conflicts between package versions. It gets messy and it is a bad practice.
+
+The proper way to handle this is to create a **virtual environment** for each project you are working on. This way, each environment only has the packages that are needed and doesn't get complicated by countless packages that you need in other projects. This also allows you to have packages at different versions in different projects which is important for collaboration and reproducibility.
+
+Here again, uv makes things easier than older tools.
+
+Let's create a uv project (let's call it [moma]{.codelike}):
+
+```{.bash}
+uv init --bare moma
+```
+
+```
+Initialized project `moma` at `xxx/tmp/moma`
+```
+
+:::{.note}
+
+`--bare` creates a `uv` project without the files we am not interested in for this course, such as a [README]{.codelike} and a [main.py]{.codelike}.
+
+:::
+
+This has created a [moma]{.codelike} directory with a [pyproject.toml]{.codelike} file in it. If you open this file with a text editor, you will see that it contains:
+
+```{.toml filename="pyproject.toml"}
+[project]
+name = "moma"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = []
+```
+
+Now, enter the [moma]{.codelike} directory:
+
+```{.bash}
+cd moma
+```
+
+You are now in the uv project for the course.
+
+### Installing packages
+
+For this course, we will use a number of Python packages that do not come bundled with Python.
+
+:::{.info}
+
+**Packages** are collections of modules and **modules** are Python files containing reusable code (e.g. functions, constants, utilities). So Python packages are collections of code, data, etc.
+
+While Python comes with a *[standard library](https://docs.python.org/3/library/index.html#library-index)* (a collection of thematic modules), an extremely large number of additional packages have been developed by the large Python open-source community. You can browse them via the [Python Package Index (PyPI)](https://pypi.org/).
+
+:::
+
+The packages we will use are:
+
+- [JupyterLab](https://github.com/jupyterlab/jupyterlab)
+- [Polars](https://github.com/pola-rs/polars)
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+Look for the `jupyterlab` package in PyPI and read about it.
+
+::::
+
+To install the packages in our uv project, we run `uv add`. While we could simply use `uv add jupyterlab polars`, the best practice is to install both packages differently because they serve different purposes:
+
+- JupyterLab is a development tool: it is the IDE we will use to run Python for own convenience, but it is not required for the Python code to work. If we collaborate with someone on this moma project, they might chose not to use JupyterLab. So this package is not required for reproducibility and we mark it as such with the `--dev` flag:
+
+```{.bash}
+uv add --dev jupyterlab
+```
+
+```
+Using CPython 3.14.10 interpreter at: /usr/bin/python3
+Creating virtual environment at: .venv
+Resolved 94 packages in 246ms
+Prepared 15 packages in 530ms
+Installed 89 packages in 84ms
+```
+
+- Polars on the other hand is absolutely needed for the code to work. Our collaborators would need to have it installed as well. This one is therefore installed as a true dependency of the project:
+
+```{.bash}
+uv add polars
+```
+
+```
+Resolved 96 packages in 93ms
+Installed 2 packages in 16ms
+```
+
+If you look at your [moma]{.codelike} directory, you will now see that, in addition to the [pyproject.toml]{.codelike} file, it contains a [.venv]{.codelike} subdirectory and a [uv.lock]{.codelike} file.
+
+:::{.note}
+
+If you do not see the [.venv]{.codelike} directory, go to your file explorer settings and select the option that allows to display hidden files.
+
+:::
+
+[.venv]{.codelike} is a classic Python virtual environment and [uv.lock]{.codelike} is a cross-platform file with th exact information about the project's dependencies. You should put it under version control or give it to your collaborators to ensure that everybody is using the same environment with the same Python and packages versions.
+
+If you look at the content of [pyproject.toml]{.codelike} again, you should now see:
+
+```{.toml filename="pyproject.toml"}
+[project]
+name = "moma"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "polars>=2.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "jupyterlab>=4.7.0",
+]
+```
+
+### Using a uv project
+
+As long as you are within the project, you don't need to activate the virtual environment to access it: all you need is to use `uv run` before running a command.
+
+:::{.example}
+
+Example:
+
+:::
+
+```{.bash}
+uv run python
+uv run jupyter lab
+uv run ptpython	 # of course you need ptpython installed
+uv run my_script.py
+```
+
+:::{.note}
+
+You can even launch JupyterLab within a project without installing it in that project by using:
+
+```{.bash}
+uv run --with jupyter jupyter lab
+```
+
+But here, we don't need to do that because we did install as a development dependency of the project.
+
+:::
+
+:::{.note}
+
+If you want more information on this, I gave [a webinar on `uv`](../../tools/wb_uv.qmd) in May 2025.
+
+:::
+
+We are now set for the course.
+
+:::{.callout-note collapse="true"}
+
+## Sharing uv projects
+
+To share your uv project environment (for instance for collaboration), put the [pyproject.toml]{.codelike} and [uv.lock]{.codelike} files under version control (or distribute them to your collaborators by other means): they pin the Python version and the versions of all the installed packages.
+
+A collaborator can recreate the environment (install the proper Python version if missing and install all packages at the pinned versions) by cd-ing into the project and running:
+
+```{.bash}
+uv sync
+```
+
+:::
+
+:::{.callout-tip collapse="true"}
+
+## Working on the Alliance clusters
+
+**Modules**
+
+On the Alliance supercomputers, many software are already installed, but you need to load them before you can use them. This is done via the [Lmod module system](https://github.com/TACC/Lmod). You can look at the list of loaded modules with:
+
+```{.bash}
+module list
+```
+
+Many Python versions are installed as different Python modules. To list them, run:
+
+```{.bash}
+module spider python
+```
+
+Once you have decided on a module to use (for instance `python/3.14.7`), look for its dependencies with:
+
+```{.bash}
+module spider python/3.14.7
+```
+
+Once you know which modules to load, you load them with:
+
+```{.bash}
+module load StdEnv/2026 python/3.14.7
+```
+
+**Packages**
+
+Supercomputers have different file systems that dictate different workflows.
+
+Even if this is what you are familiar with, [do not use conda or Anaconda on the Alliance clusters](https://docs.alliancecan.ca/wiki/Anaconda/en). If you really must, do it in a container with [Apptainer](https://docs.alliancecan.ca/wiki/Apptainer).
+
+At least for now, [uv is not supported on our systems](https://docs.alliancecan.ca/wiki/Uv). This means that you need to install packages inside a virtual environment using the traditional `pip` method.
+
+First, create a Python virtual environment:
+
+```{.bash}
+python -m venv ~/venv  # give it the name you want
+```
+
+Activate it:
+
+```{.bash}
+source ~/venv/bin/activate
+```
+
+Update `pip` from wheel:
+
+```{.bash}
+python -m pip install --upgrade --no-index pip
+```
+
+:::{.notenoit}
+
+Whenever a [Python wheel](https://pythonwheels.com/) for a package is available on the Alliance clusters, you should use it instead of downloading the package from [PyPI](https://pypi.org/). To do this, simply add the `--no-index` flag to the install command.
+
+You can see whether a wheel is available with `avail_wheels <package>` or look at [the list of available wheels](https://docs.alliancecan.ca/wiki/Available_Python_wheels).
+
+Advantages of wheels:
+
+- compiled for the clusters' hardware,
+- ensures no missing or conflicting dependencies,
+- much faster installation.
+
+If a wheel does not exist on our clusters, you can install it from [PyPI](https://pypi.org/) by omitting the `--no-index` flag for that package, or you can open a ticket so that the wheel be installed.
+
+:::
+
+Finally, install the packages you need (from wheel if possible):
+
+```{.bash}
+python -m pip install --no-index jupyterlab polars
+```
+
+:::
