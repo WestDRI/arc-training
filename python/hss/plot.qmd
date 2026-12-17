@@ -1,0 +1,251 @@
+---
+title: Plotting
+author: Marie-Hélène Burle
+---
+
+:::{.def}
+
+
+
+:::
+
+
+```{python}
+import matplotlib.pyplot as plt
+import polars as pl
+
+artists = pl.read_csv(
+    "https://media.githubusercontent.com/media/MuseumofModernArt/collection/refs/heads/main/Artists.csv"
+)
+```
+
+## Genders
+
+```{python}
+gender = artists["Gender"].fill_null("unknown").value_counts(sort=True)
+gender
+```
+
+Let's start with a [histogram](https://en.wikipedia.org/wiki/Histogram):
+
+```{python}
+fig, ax = plt.subplots()
+ax.bar(gender["Gender"], gender["count"]);
+```
+
+The labels overlap and this looks ugly. We could rotate the labels 45° or we can plot the histogram horizontally:
+
+```{python}
+fig, ax = plt.subplots()
+ax.barh(gender["Gender"], gender["count"])
+ax.invert_yaxis()
+ax.set_xlabel("Number of artists")
+ax.set_title("Artists in the MoMA collection by gender");
+```
+
+## Nationalities
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+Create a similar graph with the 10 most common nationalities.
+
+::::
+
+<!-- ```{python} -->
+<!-- top10 = artists["Nationality"].drop_nulls().value_counts(sort=True).head(10) -->
+<!-- top10 -->
+<!-- ``` -->
+
+<!-- ```{python} -->
+<!-- fig, ax = plt.subplots() -->
+<!-- ax.barh(top10["Nationality"], top10["count"]) -->
+<!-- ax.invert_yaxis() -->
+<!-- ax.set_xlabel("Number of artists") -->
+<!-- ax.set_title("The 10 most common nationalities in the collection"); -->
+<!-- ``` -->
+
+## Birth years/decades
+
+```{python}
+fig, ax = plt.subplots()
+ax.hist(artists["BeginDate"], bins=50);
+```
+
+This doesn't work because unknown dates are coded as `0` in the dataset (instead of `null`). To fix this plot we need to remove those wrong `0` values:
+
+```{python}
+born = artists.filter(pl.col("BeginDate") != 0)
+
+fig, ax = plt.subplots()
+ax.hist(born["BeginDate"], bins=50)
+ax.set_xlim(1750, 2030)
+ax.set_xlabel("Year of birth")
+ax.set_ylabel("Number of artists");
+```
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+Draw the same plot with bins of `10`, then bins of `100`.
+
+::::
+
+Alternatively, we can use artists born in each decade:
+
+```{python}
+born = born.with_columns(decade=(pl.col("BeginDate") // 10) * 10)
+births = born.group_by("decade").len().sort("decade")
+births
+```
+
+```{python}
+fig, ax = plt.subplots()
+ax.bar(births["decade"], births["len"], width=8)
+ax.set_xlim(1840, 2020)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("Number of artists");
+```
+
+We can use a [line plot](https://en.wikipedia.org/wiki/Line_chart) instead of a histogram:
+
+```{python}
+fig, ax = plt.subplots()
+ax.plot(births["decade"], births["len"], marker="o")
+ax.set_xlim(1840, 2020)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("Number of artists");
+```
+
+## Birth decades by genders
+
+We can split the data by gender:
+
+```{python}
+by_gender = born.filter(pl.col("Gender").is_in(["male", "female"]))
+counts = by_gender.group_by("decade", "Gender").len()
+wide = counts.pivot(on="Gender", index="decade", values="len").fill_null(0)
+wide = wide.sort("decade")
+
+fig, ax = plt.subplots()
+ax.bar(wide["decade"], wide["male"], width=8, label="male")
+ax.bar(wide["decade"], wide["female"], width=8, bottom=wide["male"], label="female")
+ax.set_xlim(1840, 2020)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("Number of artists")
+ax.legend();
+```
+
+This is how we would plot the data split by gender with line plots:
+
+```{python}
+fig, ax = plt.subplots()
+for g in ["male", "female"]:
+    counts = born.filter(pl.col("Gender") == g).group_by("decade").len().sort("decade")
+    ax.plot(counts["decade"], counts["len"], marker="o", label=g)
+ax.set_xlim(1840, 2020)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("Number of artists")
+ax.legend();
+```
+
+## Share of women over time
+
+```{python}
+share = by_gender.group_by("decade").agg((pl.col("Gender") == "female").mean())
+share = share.sort("decade").filter(pl.col("decade") < 2000)
+
+fig, ax = plt.subplots()
+ax.plot(share["decade"], share["Gender"] * 100, marker="o")
+ax.set_xlim(1845, 1995)
+ax.set_ylim(0, 60)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("% of artists who are women");
+```
+
+## Lifespans
+
+```{python}
+life = artists.filter((pl.col("BeginDate") != 0) & (pl.col("EndDate") != 0))
+sample = life.sample(20, seed=3).sort("BeginDate")
+
+fig, ax = plt.subplots(figsize=(6, 5.5))
+ax.hlines(sample["DisplayName"], sample["BeginDate"], sample["EndDate"])
+ax.axvline(1929, linestyle="--")
+ax.set_xlabel("Year");
+```
+
+## Missing data
+
+```{python}
+missing = pl.DataFrame(
+    {"variable": artists.columns, "n_missing": artists.null_count().row(0)}
+)
+missing = missing.sort("n_missing")
+missing
+
+fig, ax = plt.subplots()
+ax.barh(missing["variable"], missing["n_missing"])
+ax.set_xlabel("Number of missing values");
+```
+
+## Subplots
+
+```{python}
+top10 = artists["Nationality"].drop_nulls().value_counts(sort=True).head(10)
+
+fig, axs = plt.subplots(1, 2, figsize=(6.8, 3), layout="constrained")
+axs[0].barh(top10["Nationality"], top10["count"])
+axs[0].invert_yaxis()
+axs[0].set_xlabel("Number of artists")
+axs[1].plot(births["decade"], births["len"], marker="o")
+axs[1].set_xlim(1840, 2020)
+axs[1].set_xlabel("Decade of birth")
+axs[1].set_ylabel("Number of artists");
+```
+
+```{python}
+top4 = artists["Nationality"].drop_nulls().value_counts(sort=True).head(4)
+
+fig, axs = plt.subplots(2, 2, figsize=(6.8, 5), layout="constrained", sharey=True)
+for ax, country in zip(axs.flat, top4["Nationality"]):
+    ax.hist(born.filter(pl.col("Nationality") == country)["BeginDate"], bins=30)
+    ax.set_xlim(1750, 2030)
+    ax.set_title(country);
+```
+
+## Saving plots
+
+You can save the last plot to file with:
+
+```{.python}
+fig.savefig("top4.png")
+```
+
+There are many options to control the resolution, dimensions, file types, etc. of the saved file. You can look at the full documentation with `help(plt.savefig)`:
+
+:::{.callout-note collapse="true"}
+
+## `plt.savefig` documentation
+
+```{python}
+help(plt.savefig)
+```
+
+:::
+
+:::{.note}
+
+For more information on plotting in Python, you can have a look at the plotting sections of our general Python intro course. After [an overview](../intro/plot.qmd) of the various plotting libraries, they provide more details on [using matplotlib](../intro/matplotlib.qmd), as well as info on using [seaborn](../intro/seaborn.qmd)—a statistical visualization library.
+
+:::
