@@ -1,0 +1,549 @@
+---
+title: Multi-GPU training
+author: Marie-Hélène Burle
+mermaid:
+  theme: neutral
+---
+
+:::{.def}
+
+One GPU, used well, covers most research training. When it isn't enough, the first answer is **distributed data parallelism (DDP)**: one copy of the model per GPU, each fed a different shard of the data, gradients averaged at every step.
+
+This section turns our training script into a multi-GPU one. The loop itself does not change, but five things around it do.
+
+:::
+
+## How DDP works
+
+<!-- dagre draws the subgraph declared last on the left (Mermaid 11.12), hence GPU 1 before GPU 0 below -->
+<!-- the batch arrows enter the GPU boxes above their first node: the generous subGraphTitleMargin keeps them clear of the titles -->
+
+```{mermaid}
+%%| echo: false
+%%{init: {"flowchart": {"rankSpacing": 25, "nodeSpacing": 20, "wrappingWidth": 300, "subGraphTitleMargin": {"top": 0, "bottom": 50}}}}%%
+
+flowchart TB
+    classDef default color:#0081c2, stroke:#0081c2;
+    classDef comm color:#b5111b, stroke:#b5111b, fill:#fbecec;
+    subgraph G1 [GPU 1]
+        S1[shard 1]
+        F1[forward + backward]
+        L1[local gradients]
+        U1[same update]
+    end
+    subgraph G0 [GPU 0]
+        S0[shard 0]
+        F0[forward + backward]
+        L0[local gradients]
+        U0[same update]
+    end
+    B[(batch)]
+    A(["<b>all-reduce</b><br>average the gradients"]):::comm
+    B --> S0
+    S0 --> F0
+    F0 --> L0
+    L0 --> A
+    A --> U0
+    B --> S1
+    S1 --> F1
+    F1 --> L1
+    L1 --> A
+    A --> U1
+```
+
+Every GPU holds an exact copy of the model. At each step, each copy computes gradients on its own shard of the batch; the gradients are averaged across GPUs; every GPU then applies the *same* update, so the copies never drift apart. The result is mathematically almost the same as training with one GPU and a batch N times larger: almost, because batch normalization statistics remain per-GPU.
+
+The price is the averaging: an all-reduce across GPUs at every step. That communication is why two GPUs almost never halve the epoch time, and why small models sometimes run *slower* under DDP than on a single GPU: our 95,000-parameter CNN has steps so short that communication would dominate them. DDP pays off when the model is big enough to keep the GPUs busy between exchanges. We run it on our CNN anyway: the mechanics are what we are here to learn.
+
+## The five changes
+
+The complete script is [train_ddp.py]{.codelike}. It builds from [train.py](training.qmd) (the single-GPU script) plus the changes below. Everything else (model, schedule, clipping, early stopping) remains untouched.
+
+**1. A process group.** DDP runs as one *process per GPU*, and the processes must find each other. We let [`torchrun`](https://pytorch.org/docs/stable/elastic/run.html) create and launch them; it fills the environment variables we read:
+
+```{.python}
+local_rank = int(os.environ["LOCAL_RANK"])  # which GPU this process drives
+rank = int(os.environ["RANK"])  # this process's id (0 is the main one)
+world_size = int(os.environ["WORLD_SIZE"])  # number of processes
+use_accelerator = torch.accelerator.is_available()
+device = torch.device("cuda", local_rank) if use_accelerator else torch.device("cpu")
+backend = "gloo"  # NCCL is the backend for GPUs on the Alliance clusters
+dist.init_process_group(backend=backend)  # find the other ranks
+is_main = rank == 0
+if is_main:
+    print(f"Torch version: {torch.__version__}")
+    print(f"World size: {world_size}\nBackend: {backend}")
+torch.manual_seed(42)  # same seed on every rank: identical model initialization
+```
+
+- The same seed on every rank gives every process the same initial weights: the copies must start identical in order to stay identical.
+- Only rank 0 prints the header. The fallback to the CPU when there is no accelerator is also what lets us rehearse the mechanics without any GPU.
+
+:::{.notenoit}
+
+**Why [gloo](https://github.com/facebookincubator/gloo) today?** Gloo is a communication library that runs on CPUs and on GPUs, over plain TCP/IP. [NCCL](https://github.com/NVIDIA/nccl) is NVIDIA's communication library for GPUs: it is the backend to use for GPUs on the Alliance clusters, where it takes advantage of the fast interconnects between GPUs (see the Alliance wiki pages on [NCCL](https://docs.alliancecan.ca/wiki/NCCL) and [using GPUs with Slurm](https://docs.alliancecan.ca/wiki/Using_GPUs_with_Slurm)). NCCL cannot start on the virtual GPUs of our training cluster: the version installed there allocates its memory with a CUDA function that these GPUs do not support. The rest of the script is the same with either backend.
+
+:::
+
+**2. Sharded data.** A [`DistributedSampler`](https://pytorch.org/docs/stable/data.html#torch.utils.data.distributed.DistributedSampler) hands each rank a different shard of the dataset, padded so that every rank gets the same number of samples:
+
+```{.python}
+sampler = DistributedSampler(train, shuffle=True, seed=42)
+train_loader = DataLoader(train, sampler=sampler, **loader_kwargs)
+# each rank evaluates its share of the validation set: no overlap, no image left out
+val = Subset(val, range(rank, len(val), world_size))
+val_loader = DataLoader(val, **loader_kwargs)
+```
+
+The same seed on every rank keeps the shards disjoint. `sampler.set_epoch(epoch)`, in the epoch loop, gives each epoch a fresh assignment: the distributed counterpart of `shuffle=True` reshuffling [at every epoch](dataloaders.qmd#shuffling). With `world_size=2` and 21,600 training images, each rank's loader yields 169 batches of 64, and the effective batch of the run is 128, not 64. Each rank evaluates 2,700 of the 5,400 validation images.
+
+**3. The wrapped model.** Forward passes go through the DDP wrapper; `backward()` through it triggers the gradient averaging:
+
+```{.python}
+model = Net().to(device)
+ddp_model = DDP(model, device_ids=[local_rank] if use_accelerator else None)
+
+loss = loss_fn(ddp_model(x), y)
+loss.backward()  # DDP hooks in here: gradients are averaged across ranks
+```
+
+Clipping, the optimizer, and the scheduler keep operating on the plain `model`: its parameter tensors are the ones being updated, in place, on every rank.
+
+**4. Reduced metrics.** Each rank only sees its own shard, so the numbers must be combined before they mean anything. Summing `[loss sum, correct count, image count]` over the ranks (then dividing) gives the exact loss and accuracy over the whole validation set:
+
+```{.python}
+def all_reduce_sums(loss_sum, correct, n):
+    """Add up the sums of every rank (each rank only saw its share of the data)."""
+    sums = torch.tensor([loss_sum, correct, n], device=device)
+    dist.all_reduce(sums, op=dist.ReduceOp.SUM)
+    return sums.tolist()
+```
+
+`dist.all_reduce` replaces the tensor of every rank by the sum over all the ranks. The training loss is reduced the same way at the end of each epoch.
+
+**5. One rank with side effects.** Prints and checkpoints must happen exactly once, not once per GPU:
+
+```{.python}
+if val_acc > best_acc:  # same reduced metrics: every rank takes the same path
+    best_acc, wait = val_acc, 0
+    if is_main:
+        torch.save(
+            {"model_state_dict": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+            root / "best_ddp.pt",
+        )
+    marker = " *"
+else:
+    wait += 1
+if is_main:
+    print(f"epoch {epoch:2d}  ...", flush=True)
+```
+
+- The decision is taken by every rank, on the same reduced metrics, so the early-stopping counters stay synchronized. Only the side effects are limited to rank 0.
+- `model.state_dict()`, not the wrapper's: the checkpoint loads into a plain `Net()` exactly like [the one of the training section](model.qmd). It gets its own name so as not to overwrite [best.pt]{.codelike}.
+- `flush=True` releases the line at once: the output of a job goes through a pipe, where Python would otherwise wait for its buffer to fill.
+
+:::{.note}
+
+Every rank runs the entire script, including the `if is_main:` blocks it skips. Keep the ranks' work identical except for the side effects: a `print` on all ranks is cosmetic noise, but a `torch.save` racing from several processes, or an early stop some ranks take and others miss, hangs the run at the next collective. Our script ends with `dist.barrier()` so that no rank exits while others still expect it in a collective.
+
+:::
+
+## The script
+
+```{.bash}
+nano train_ddp.py
+```
+
+:::{.callout-note collapse="true"}
+
+## train_ddp.py
+
+```{.python}
+import math  # for the cosine schedule
+import os  # to read the variables set by torchrun
+import time  # to time epochs
+from pathlib import Path
+
+import torch
+import torch.distributed as dist
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler, Subset
+from torchvision.datasets import EuroSAT
+from torchvision.transforms import v2 as T
+
+
+class Net(nn.Module):
+    """A small CNN for 64x64 images and 10 classes."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            # 3 conv blocks: each doubles the channels; the first two halve the image
+            nn.Conv2d(3, 32, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 64 -> 32
+            nn.Conv2d(32, 64, 3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),  # 32 -> 16
+            nn.Conv2d(64, 128, 3, padding=1),
+            nn.ReLU(),  # 16 -> 16
+            nn.AdaptiveAvgPool2d(1),  # one value per channel: 128 features
+            nn.Flatten(),
+            nn.Linear(128, 10),  # one score per class
+        )
+
+    def forward(self, x):
+        return self.layers(x)
+
+
+def main():
+    max_epochs, patience = 15, 4
+
+    # --- 1. a process group ---------------------------------------------------
+    local_rank = int(os.environ["LOCAL_RANK"])  # which GPU this process drives
+    rank = int(os.environ["RANK"])  # this process's id (0 is the main one)
+    world_size = int(os.environ["WORLD_SIZE"])  # number of processes
+    use_accelerator = torch.accelerator.is_available()
+    device = (
+        torch.device("cuda", local_rank) if use_accelerator else torch.device("cpu")
+    )
+    backend = "gloo"  # NCCL is the backend for GPUs on the Alliance clusters
+    dist.init_process_group(backend=backend)  # find the other ranks
+    is_main = rank == 0
+    if is_main:
+        print(f"Torch version: {torch.__version__}")
+        print(f"World size: {world_size}\nBackend: {backend}")
+    torch.manual_seed(42)  # same seed on every rank: identical model initialization
+
+    root = Path("/project/def-sponsor00/data")
+    IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+
+    train_tf = T.Compose(
+        [
+            T.RandomHorizontalFlip(),
+            T.RandomVerticalFlip(),
+            T.RandomRotation(90),
+            T.ToImage(),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+    val_tf = T.Compose(
+        [
+            T.ToImage(),
+            T.ToDtype(torch.float32, scale=True),
+            T.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+        ]
+    )
+
+    idx = torch.load(root / "split.pt", weights_only=True)
+    train = Subset(EuroSAT(root=root, transform=train_tf), idx["train"])
+    val = Subset(EuroSAT(root=root, transform=val_tf), idx["val"])
+
+    # --- 2. sharded data -------------------------------------------------------
+    sampler = DistributedSampler(train, shuffle=True, seed=42)
+    loader_kwargs = {
+        "batch_size": 64,
+        "num_workers": 3,
+        "persistent_workers": True,
+        # We replace `True` by `torch.accelerator.is_available()`
+        # so that the script doesn't fail on CPU:
+        "pin_memory": torch.accelerator.is_available(),
+    }
+    train_loader = DataLoader(train, sampler=sampler, **loader_kwargs)
+    # each rank evaluates its share of the validation set: no overlap, no image left out
+    val = Subset(val, range(rank, len(val), world_size))
+    val_loader = DataLoader(val, **loader_kwargs)
+    if is_main:
+        print(f"Train batches per rank: {len(train_loader)}")
+        print(f"Validation images per rank: {len(val)}")
+
+    # --- 3. the model wrapped in DDP -------------------------------------------
+    model = Net().to(device)
+    ddp_model = DDP(model, device_ids=[local_rank] if use_accelerator else None)
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+
+    warmup = len(train_loader)  # warmup: 1 epoch
+    total_steps = max_epochs * len(train_loader)
+
+    def lr_lambda(step):
+        if step < warmup:
+            return (step + 1) / warmup  # linear ramp from ~0 to 1
+        progress = (step - warmup) / (total_steps - warmup)
+        return 0.5 * (1.0 + math.cos(math.pi * progress))  # cosine down to ~0
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+    # bf16 only accelerates on Ampere (2020) and newer GPUs; on older ones it
+    # runs in emulation and can be slower than plain fp32, hence the gate
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability()[0] >= 8
+    if is_main:
+        print(f"Use of mixed precision: {use_bf16}")
+
+    # --- 4. reduced metrics ----------------------------------------------------
+    def all_reduce_sums(loss_sum, correct, n):
+        """Add up the sums of every rank (each rank only saw its share of the data)."""
+        sums = torch.tensor([loss_sum, correct, n], device=device)
+        dist.all_reduce(sums, op=dist.ReduceOp.SUM)
+        return sums.tolist()
+
+    def train_epoch():
+        model.train()
+        loss_sum, n = 0.0, 0
+        for x, y in train_loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            optimizer.zero_grad()
+            with torch.autocast(
+                device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
+            ):
+                loss = loss_fn(ddp_model(x), y)
+            loss.backward()  # DDP hooks in here: gradients are averaged across ranks
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()  # the schedule advances every batch
+            loss_sum += loss.item() * x.size(0)
+            n += x.size(0)
+        loss_sum, _, n = all_reduce_sums(loss_sum, 0, n)
+        return loss_sum / n
+
+    def evaluate():
+        model.eval()
+        correct, n = 0, 0
+        loss_sum = 0.0
+        for x, y in val_loader:
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
+            with torch.inference_mode():
+                logits = ddp_model(x)
+            loss_sum += loss_fn(logits, y).item() * x.size(0)
+            correct += (logits.argmax(dim=1) == y).sum().item()
+            n += x.size(0)
+        loss_sum, correct, n = all_reduce_sums(loss_sum, correct, n)
+        return loss_sum / n, correct / n
+
+    # --- 5. one rank with side effects -----------------------------------------
+    best_acc, wait = 0.0, 0
+    for epoch in range(1, max_epochs + 1):
+        sampler.set_epoch(epoch)  # fresh shard assignment every epoch
+        t0 = time.perf_counter()
+        train_loss = train_epoch()
+        val_loss, val_acc = evaluate()
+        marker = ""
+        if val_acc > best_acc:  # same reduced metrics: every rank takes the same path
+            best_acc, wait = val_acc, 0
+            if is_main:
+                torch.save(
+                    {"model_state_dict": model.state_dict(), "epoch": epoch, "val_acc": val_acc},
+                    root / "best_ddp.pt",
+                )
+            marker = " *"
+        else:
+            wait += 1
+        if is_main:
+            print(
+                f"epoch {epoch:2d}  train {train_loss:.3f}  val {val_loss:.3f}  "
+                f"acc {val_acc:5.1%}  lr {scheduler.get_last_lr()[0]:.2e}  "
+                f"{time.perf_counter() - t0:4.1f} s{marker}",
+                flush=True,
+            )
+        if wait >= patience:
+            if is_main:
+                print(f"early stop: no improvement for {patience} epochs", flush=True)
+            break
+
+    dist.barrier()  # no rank exits while others still expect it in a collective
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+:::
+
+## Test on CPUs
+
+We can do a quick test on a single node. `torchrun` alone does the job: `torchrun --nproc-per-node N train_ddp.py` launches `N` processes, one per GPU. This is also how to rehearse the mechanics without any GPU, since the script falls back to the CPU: on a CPU node of the training cluster, ask for 2 CPUs and run 2 processes on them. For a quick run, set `max_epochs, patience = 2, 4` at the top of the script:
+
+```{.bash}
+srun --mem=7700 --cpus-per-task=2 torchrun --nproc-per-node 2 train_ddp.py
+```
+
+### Results on CPUs
+
+This is what I got on the training cluster (one CPU node, 2 processes on 2 CPUs, about 70 s per epoch):
+
+```
+Torch version: 2.14.1
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: False
+epoch  1  train 1.802  val 1.370  acc 48.7%  lr 1.00e-03  68.1 s *
+epoch  2  train 1.252  val 1.202  acc 56.7%  lr 0.00e+00  61.0 s *
+```
+
+And with 2 processes on the CPUs of my laptop:
+
+```
+Torch version: 2.13.0+cu130
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: False
+epoch  1  train 1.809  val 1.373  acc 50.2%  lr 1.00e-03  73.0 s *
+epoch  2  train 1.248  val 1.195  acc 56.8%  lr 0.00e+00  69.4 s *
+```
+
+No speedup to measure here, but every mechanism is exercised: 169 training batches and 2,700 validation images per rank, one line per epoch, and an accuracy computed over both ranks' shares.
+
+**Several nodes.** Each GPU node of our training cluster has a single GPU, so a 2-GPU job spans both nodes. `torchrun` then has to know how many nodes take part and where they meet. We let `srun` start a small launcher script once per node, and on each node the script starts `torchrun`:
+
+```{.bash}
+nano ddp.sh
+```
+
+```{.bash filename="ddp.sh"}
+#!/bin/bash
+# srun starts this script once on each node of the job.
+# torchrun must know how many nodes take part and where to meet the other nodes.
+torchrun --nnodes=$SLURM_NNODES --nproc-per-node=${SLURM_GPUS_ON_NODE:-1} \
+    --rdzv-id=$SLURM_JOB_ID --rdzv-backend=c10d \
+    --rdzv-endpoint=$(scontrol show hostnames $SLURM_JOB_NODELIST | head -n 1):29500 \
+    train_ddp.py
+```
+
+- `SLURM_NNODES` and `SLURM_GPUS_ON_NODE` are set by Slurm: the launcher starts one process per GPU on its node, on as many nodes as the job was given. The script thus serves a node with 1 GPU as well as a node with 4.
+- The two last options are the *rendezvous*: each `torchrun` connects to the first node of the job (the first name of `SLURM_JOB_NODELIST`), on port 29500, to find the others. `--rdzv-id` keeps the rendezvous of distinct jobs apart.
+
+Run it with:
+
+```{.bash}
+srun --nodes=2 --ntasks-per-node=1 --gpus-per-node=1 --cpus-per-task=3 --mem=10000 bash ddp.sh
+```
+
+- `--ntasks-per-node=1`: one task per node, hence one launcher per node.
+- `--mem` is memory per node.
+
+:::{.note}
+
+This job takes both GPU nodes of the training cluster: only one of you can run it at a time. For a real training on a production cluster, [you would submit a batch job](load_optim.qmd#running-the-script) instead: the same options as `#SBATCH` lines, then the modules, the environment, and `srun bash ddp.sh`. For instance, for 2 nodes with 4 GPUs each:
+
+```{.bash filename="job_ddp.sh"}
+#!/bin/bash
+#SBATCH --nodes=2
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=4          # one process per GPU
+#SBATCH --cpus-per-task=16         # the 4 processes of a node share 16 CPUs
+#SBATCH --mem=64G                  # memory per node
+#SBATCH --time=1:00:00
+#SBATCH --account=def-<account>
+#SBATCH --output=%x_%j.out
+
+module load StdEnv/2026 python/3.14.7 arrow/26.0.0 ipykernel/2026b
+source ~/pt_env/bin/activate
+srun bash ddp.sh
+```
+
+:::
+
+### Results on 2 GPU nodes
+
+This is what I got when I ran it on the 2 GPU nodes of the training cluster:
+
+```
+Torch version: 2.14.1
+World size: 2
+Backend: gloo
+Train batches per rank: 169
+Validation images per rank: 2700
+Use of mixed precision: True
+epoch  1  train 1.805  val 1.360  acc 50.7%  lr 1.00e-03  31.1 s *
+epoch  2  train 1.241  val 1.138  acc 59.3%  lr 9.87e-04   8.3 s *
+epoch  3  train 1.014  val 0.952  acc 66.8%  lr 9.50e-04   7.0 s *
+epoch  4  train 0.885  val 0.873  acc 68.4%  lr 8.91e-04   6.6 s *
+epoch  5  train 0.800  val 0.796  acc 72.1%  lr 8.12e-04   7.1 s *
+epoch  6  train 0.762  val 0.774  acc 72.6%  lr 7.17e-04   7.0 s *
+epoch  7  train 0.705  val 0.815  acc 70.9%  lr 6.11e-04   6.7 s
+epoch  8  train 0.679  val 0.763  acc 73.5%  lr 5.00e-04   6.6 s *
+epoch  9  train 0.647  val 0.642  acc 77.6%  lr 3.89e-04   6.5 s *
+epoch 10  train 0.630  val 0.648  acc 77.1%  lr 2.83e-04   6.5 s
+epoch 11  train 0.612  val 0.668  acc 76.4%  lr 1.88e-04   6.6 s
+epoch 12  train 0.601  val 0.666  acc 76.7%  lr 1.09e-04   6.6 s
+epoch 13  train 0.588  val 0.667  acc 76.9%  lr 4.95e-05   6.4 s
+early stop: no improvement for 4 epochs
+```
+
+:::{.note}
+
+torchrun ends with a burst of warnings (a `TCPStore` error followed by stack frames and a message about the rendezvous): the first node closed the rendezvous before the second one was done with it. The run is complete and these warnings are harmless.
+
+:::
+
+Three things to read in these numbers:
+
+- **The epochs are 1.8 times faster**: 6.6 s against the 12 s of [the single-GPU training](training.qmd). Before congratulating the GPUs, look for the reason: on the training cluster, [the data pipeline is the bottleneck](load_optim.qmd) (a batch arrives every 30 ms and the GPU step lasts 9 ms), so taking a second node mostly doubled the number of worker processes decoding images. The averaging of the gradients itself hides under the loading.
+- **The model is worse: 77.6% against 81%.** The effective batch doubled (128 images per update) while the learning rate stayed the same, and an epoch now makes half as many updates: 169 per rank instead of 338. The run stopped early, at epoch 13. DDP is not at fault: this is the rule [below](#what-to-expect) being broken. With 32 images per rank instead of 64, the effective batch is the one of the single-GPU run and so is the model: I then got 80.9% after 15 epochs, the accuracy of [the training section](training.qmd), in 7 s per epoch. The speedup stayed.
+- **The first epoch is slow** (31 s): it pays the usual one-time costs, plus the connection between the two nodes.
+
+For reference, the same launcher on a single GPU node of the training cluster (`srun --mem=10000 --gpus-per-node=1 --cpus-per-task=3 bash ddp.sh`):
+
+```
+Torch version: 2.14.1
+World size: 1
+Backend: gloo
+Train batches per rank: 338
+Validation images per rank: 5400
+Use of mixed precision: True
+epoch  1  train 1.709  val 1.434  acc 48.2%  lr 1.00e-03  18.1 s *
+epoch  2  train 1.130  val 1.033  acc 64.0%  lr 9.87e-04  12.9 s *
+epoch  3  train 0.916  val 0.983  acc 64.3%  lr 9.50e-04  13.3 s *
+epoch  4  train 0.802  val 0.718  acc 74.4%  lr 8.91e-04  13.5 s *
+epoch  5  train 0.724  val 0.734  acc 73.5%  lr 8.12e-04  13.6 s
+epoch  6  train 0.685  val 0.740  acc 74.2%  lr 7.17e-04  12.9 s
+epoch  7  train 0.637  val 0.682  acc 75.4%  lr 6.11e-04  13.3 s *
+epoch  8  train 0.611  val 0.613  acc 78.5%  lr 5.00e-04  12.6 s *
+epoch  9  train 0.575  val 0.668  acc 76.5%  lr 3.89e-04  12.4 s
+epoch 10  train 0.553  val 0.540  acc 80.5%  lr 2.83e-04  13.6 s *
+epoch 11  train 0.539  val 0.557  acc 79.9%  lr 1.88e-04  13.1 s
+epoch 12  train 0.521  val 0.565  acc 79.9%  lr 1.09e-04  13.0 s
+epoch 13  train 0.507  val 0.524  acc 81.2%  lr 4.95e-05  12.4 s *
+epoch 14  train 0.497  val 0.519  acc 81.6%  lr 1.25e-05  12.3 s *
+epoch 15  train 0.491  val 0.518  acc 81.5%  lr 0.00e+00  13.9 s
+```
+
+With a single GPU, the run matches [the training section](training.qmd): about 12 s per epoch and 81% accuracy. The DDP machinery costs nothing when there is nothing to distribute.
+
+## What to expect
+
+- **Speedup under N.** With two GPUs, expect well under twice the throughput on a model that keeps its GPU busy: the communication grows with the number of GPUs. Our run reached 1.8× for another reason (the data pipeline). Measure, as always: our epochs [took seconds](training.qmd), so a few epochs per configuration are enough to compare.
+- **The effective batch doubles.** Two ranks × 64 images is a batch of 128 for the optimizer. [The usual rule](dataloaders.qmd#how-to-choose-the-batch-size), scaling the learning rate with the batch, applies, or keep the effective batch fixed by halving each rank's batch size. On the training cluster, the second option gave back the 81% of the single-GPU run.
+- **Per-GPU memory does not drop.** DDP replicates the model; every GPU holds the whole thing (weights, gradients, optimizer state, and activations for its shard). When the model does not fit on one GPU, replication is the wrong strategy: that is [the next section](fsdp.qmd).
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+Rehearse with 3 processes instead of 2 (`srun --mem=11500 --cpus-per-task=3 torchrun --nproc-per-node 3 train_ddp.py`). Before running it, predict:
+
+- how many training batches each rank processes per epoch,
+- how many lines per epoch the output shows,
+- which single number proves that the three ranks agreed.
+
+- First hint: with 3 ranks, the 21,600 training images are split into 3 equal shards, padded if needed.
+- Second hint: the shards are shuffled afresh at every epoch, but always the same way on every rank.
+
+<!-- (a) 113 batches of 64 per rank: 21,600 / 3 = 7,200 images per shard, and 7,200 / 64 = 112.5, rounded up. The effective batch triples with three ranks. -->
+<!-- (b) One line per epoch: only rank 0 prints. -->
+<!-- (c) The accuracy: it is computed from sums reduced over the validation shares of the three ranks. Each rank only saw 1,800 images: on its own, its accuracy would differ on every run. -->
+
+::::

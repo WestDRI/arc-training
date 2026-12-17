@@ -1,0 +1,282 @@
+---
+title: DataLoaders
+author: Marie-Hélène Burle
+---
+
+:::{.def}
+
+Datasets hand out one sample at a time, but models consume batches of tensors. The [DataLoader](https://pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) bridges the two: it shuffles the data, groups it into batches, and loads those batches in parallel worker processes.
+
+In this section, we look at serial data loading.
+
+:::
+
+## Packages
+
+```{python}
+from pathlib import Path
+
+import torch
+from matplotlib import pyplot as plt  # to look at a batch
+from torch.utils.data import DataLoader, Subset
+from torchvision.datasets import EuroSAT
+from torchvision.transforms import v2 as T
+```
+
+- `torch.utils.data` provides the DataLoader machinery.
+- `torchvision.transforms` (its modern `v2` API, imported as `T` by convention) lets us turn images into tensors.
+
+## Dataset with transform
+
+We need to reload the EuroSAT data and turn our PIL images into tensors because this is what the whole PyTorch machinery (DataLoaders, training, etc.) expects. For this, we create a transform with [torchvision transforms v2](https://pytorch.org/vision/stable/transforms.html):
+
+```{python}
+to_tensor = T.Compose([T.ToImage(), T.ToDtype(torch.float32, scale=True)])
+```
+
+- [`T.ToImage()`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToImage.html) turns the PIL image into a [uint8]{.codelike} tensor of shape `(channels, height, width)`.
+- [`T.ToDtype(torch.float32, scale=True)`](https://pytorch.org/vision/stable/generated/torchvision.transforms.v2.ToDtype.html) converts it to [float32]{.codelike} and rescales the values from the 0-255 range into `[0, 1]`.
+- `T.Compose` chains the two. This minimal pair is all we need to obtain batches; the full preprocessing pipeline (with normalization and augmentation) is the topic of [a later section of the course](augmentation.qmd).
+
+We will talk a lot more about transforms in [the next section](augmentation.qmd).
+
+We store that transform as an attribute of the dataset:
+
+```{python}
+#| echo: false
+root = Path("data")
+```
+
+```{.python}
+root = Path("/project/def-sponsor00/data")
+```
+
+```{python}
+eurosat = EuroSAT(root=root, transform=to_tensor)
+eurosat.transform
+```
+
+:::{.note}
+
+Transforms are applied on-the-fly inside the dataset's `__getitem__()` method when an item is indexed or fetched by a DataLoader.
+
+:::
+
+Then we need to restore the split saved [in the previous section](datasets.qmd#train-and-validation-sets), so that every section of the course evaluates on the same validation set:
+
+```{python}
+idx = torch.load(root / "split.pt", weights_only=True)
+train = Subset(eurosat, idx["train"])
+val = Subset(eurosat, idx["val"])
+print(f"{len(train)} training examples and {len(val)} validation examples")
+```
+
+## From samples to batches
+
+A dataset or a `Subset` can be indexed to return one sample at a time (here an image tensor and its label):
+
+```{python}
+img, label = train[0]
+print(f"First image:\n{img}\nFirst label:\n{label}")
+print(f"Shape of the image tensor: {img.shape}")
+print(f"{img.min().item():.2f}  {img.max().item():.2f}")
+```
+
+:::{.note}
+
+The image is now a PyTorch image tensor and the pixel values are in `[0, 1]`.
+
+:::
+
+A DataLoader takes care of grouping samples into batches.
+
+```{python}
+loader = DataLoader(train, batch_size=64)
+```
+
+The loader calls `__getitem__()` repeatedly, then stacks the samples of each batch into tensors with its collate function.
+
+```{python}
+images, labels = next(iter(loader))
+print(images.shape, images.dtype)
+print(labels.shape, labels.dtype)
+```
+
+One batch is a pair of tensors:
+
+- `images` stacks 64 images of 3 colour channels and 64 × 64 pixels as one [float32]{.codelike} tensor.
+- `labels` holds the 64 class indices as one integer tensor.
+
+A loader over the training set yields 338 batches:
+
+```{python}
+print(len(DataLoader(train, batch_size=64)))
+```
+
+21,600 images in batches of 64 gives 337.5, rounded up to 338: the last batch is incomplete (32 images). `drop_last=True` drops it instead, giving 337 uniform batches. This is sometimes done for training (uniform batch statistics), never for evaluation (every sample must be counted).
+
+:::{.callout-note collapse="true"}
+
+## How to choose the batch size?
+
+The batch size is a crucial hyperparameter: it impacts your training speed, model stability, and final accuracy.
+
+### Default strategy
+
+If you are unsure where to start, **use a batch size of 32**.
+
+32 is small enough to provide a regularizing effect (helping the model generalize) but large enough to benefit from parallel processing on GPUs.
+
+### Standard values
+
+Always use powers of 2 (32, 64, 128, 256) because GPUs and CPUs are optimized for binary operations, and this aligns memory allocation efficiently.
+
+|  | **Small batch size**  | **Large batch size**  |
+| :--- | :--- | :--- |
+| **Training speed** | Slower: less efficient use of the GPU | Faster: maximizes GPU throughput |
+| **Generalization** | Better: the "noise" in the gradient helps the model escape sharp local minima | Worse: can lead to overfitting |
+| **Convergence** | Noisy training curve: loss fluctuates | Smoother training curve: stable descent |
+| **Memory usage** | Low: good for limited VRAM | High: risk of OOM |
+
+### Tuning the batch size
+
+#### Ceiling
+
+Your maximum batch size is dictated by your GPU memory (VRAM).
+
+If you hit an [out of memory (OOM) error](https://en.wikipedia.org/wiki/Out_of_memory), you need to back down to the previous successful power of 2 (this is your hardware maximum).
+
+#### Performance
+
+Just because you *can* fit a batch size of 4096 doesn't mean you *should*.
+
+If training is stable but slow, double to 64, then double again to 128. You can increase the batch size to the hardware maximum to speed up epochs.
+
+If the model overfits or diverges, try reducing the batch size. The "noisy" updates act like regularization, preventing the model from memorizing the data too perfectly.
+
+### Advanced techniques
+
+- **Gradient accumulation:**
+
+If you need a batch size of 64 for stability but your GPU only fits 16, you can use *gradient accumulation*. You process 4 mini-batches of 16, accumulate the gradients, and update the weights once. This mathematically simulates a batch size of 64.
+
+- **Dynamic batching:**
+
+Some advanced training regimes start with a small batch size to stabilize early training and increase it over time to speed up convergence (similar to learning rate decay).
+
+### Learning rate
+
+If you change your batch size significantly, you should adjust your learning rate.
+
+A rule that works well until you get to very large batch sizes is to double the learning rate when you double the batch size.
+
+:::
+
+::::{.exo}
+
+:::{.yourturn}
+
+Your turn:
+
+:::
+
+- How many batches does `DataLoader(val, batch_size=128)` produce? (Predict first, then check.)
+
+- How many batches does `DataLoader(val, batch_size=128, drop_last=True)` produce? (Predict first, then check.)
+
+- How large is the last batch?
+
+<!-- ```{python} -->
+<!-- print(len(DataLoader(val, batch_size=128)))  # 43 -->
+<!-- print(len(DataLoader(val, batch_size=128, drop_last=True)))  # 42 -->
+
+<!-- # Can be found by -->
+<!-- loader = DataLoader(val, batch_size=128) -->
+
+<!-- for last in loader: -->
+<!--     pass -->
+<!-- print(last[0].shape)  # 24 images in the last batch -->
+
+<!-- # Or much more simply by -->
+<!-- 5400 % 42 -->
+<!-- # Or -->
+<!-- 5400 - (128*42) -->
+<!-- ``` -->
+
+::::
+
+## Shuffling
+
+Should you shuffle the data?
+
+As seen [in the previous section](datasets.qmd), EuroSAT files are stored class by class (`AnnualCrop` first, then `Forest`, etc.). Without shuffling, a loader feeds batches of a single class:
+
+```{python}
+plain = EuroSAT(root=root, transform=to_tensor)
+print(next(iter(DataLoader(plain, batch_size=8)))[1])
+```
+
+Our training set does not have this problem: the indices drawn by `random_split` are already shuffled, so batches are mixed. But without `shuffle=True`, the iteration follows the same fixed order at every epoch:
+
+```{python}
+a = next(iter(DataLoader(train, batch_size=8)))[1]
+b = next(iter(DataLoader(train, batch_size=8)))[1]
+print(a)
+print(b)
+```
+
+With `shuffle=True`, a fresh order is drawn at every epoch:
+
+```{python}
+a = next(iter(DataLoader(train, batch_size=8, shuffle=True)))[1]
+b = next(iter(DataLoader(train, batch_size=8, shuffle=True)))[1]
+print(a)
+print(b)
+```
+
+Shuffling can be made reproducible by seeding a generator:
+
+```{python}
+g1 = torch.Generator().manual_seed(42)
+g2 = torch.Generator().manual_seed(42)
+a = next(iter(DataLoader(train, batch_size=8, shuffle=True, generator=g1)))[1]
+b = next(iter(DataLoader(train, batch_size=8, shuffle=True, generator=g2)))[1]
+print(torch.equal(a, b))
+```
+
+:::{.notenoit}
+
+- Note that a `torch.Generator` is a stateful stream of random numbers. The iteration moves the cursor in that stream:
+
+```{python}
+g = torch.Generator().manual_seed(42)
+a = next(iter(DataLoader(train, batch_size=8, shuffle=True, generator=g)))[1]
+b = next(iter(DataLoader(train, batch_size=8, shuffle=True, generator=g)))[1]
+print(torch.equal(a, b))
+```
+
+- The generator also seeds the random draws happening inside worker processes, which will matter once we add random augmentation [in a later section](augmentation.qmd).
+
+- Shuffle the training data only: validation must be deterministic and its order is irrelevant.
+
+:::
+
+Here are the first 8 images of one shuffled batch:
+
+```{python}
+loader = DataLoader(train, batch_size=64, shuffle=True)
+images, labels = next(iter(loader))
+fig, axes = plt.subplots(2, 4, figsize=(10.2, 5.5))
+for ax, image, lbl in zip(axes.flat, images[:8], labels[:8]):
+    ax.imshow(image.permute(1, 2, 0))  # CHW -> HWC for matplotlib
+    ax.set_title(eurosat.classes[lbl], fontsize=9)
+    ax.axis("off")
+```
+
+Mixed classes within each batch give gradient estimates that are not dominated by one class at a time.
+
+:::{.note}
+
+Do not shuffle the validation or test data: it is better to keep them in order to make evaluation runs deterministic.
+
+:::
