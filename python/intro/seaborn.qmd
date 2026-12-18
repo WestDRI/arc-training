@@ -553,6 +553,16 @@ import seaborn as sns
 
 There are several ways to plot in seaborn. In this course, we will use the functions that plot across [`seaborn.FacetGrid`](https://seaborn.pydata.org/generated/seaborn.FacetGrid.html#seaborn.FacetGrid).
 
+:::{.info}
+
+Seaborn was built on top of pandas. Because there are now modern libraries better than pandas (such as Polars), starting with v0.13.0, Seaborn added support for non-pandas libraries by checking for the `__dataframe__` method and converting the data into a pandas DataFrame under the hood.
+
+However the Python ecosystem moved away from the old interchange protocol in favor of the Arrow PyCapsule interface and in Polars 2.x, `__dataframe__` was dropped. Seaborn on the other hand hasn't updated to the new interface yet and it now reject Polars objects with a `TypeError: Data source must be a DataFrame or Mapping`.
+
+Until Seaborn updates to PyCapsule, we have to make the transformation explicitly by passing our Polars DataFrames through `to_pandas()` before plotting them. Note that the `pyarrow` package needs to be installed to use `to_pandas()`.
+
+:::
+
 ### Relationship plots
 
 [`seaborn.relplot`](https://seaborn.pydata.org/generated/seaborn.relplot.html#seaborn.relplot) displays relationships between dependent and independent variables.
@@ -570,7 +580,7 @@ season_means = subset_enso.group_by(pl.col("season"), maintain_order=True).agg(
 Then plot those means against the seasons:
 
 ```{python}
-sns.relplot(data=season_means, x="season", y="mean_snow").figure.set_size_inches(8, 4)
+sns.relplot(data=season_means.to_pandas(), x="season", y="mean_snow").figure.set_size_inches(8, 4)
 ```
 
 In Jupyter, the plots will be displayed automatically. Outside Jupyter, you need to import `matplotlib.pyplot` and run `matplotlib.pyplot.show()`:
@@ -589,14 +599,14 @@ You can change it to `line` and it will use instead the function [`seaborn.linep
 
 ```{python}
 sns.relplot(
-    data=season_means, kind="line", x="season", y="mean_snow"
+    data=season_means.to_pandas(), kind="line", x="season", y="mean_snow"
 ).figure.set_size_inches(8, 4)
 ```
 
 But calculating the mean manually as we just did isn't necessary with seaborn which is a statistically oriented plotting framework. You can directly plot the height of the snowpack against the seasons and seaborn will calculate and plot the mean and 95% confidence interval around the mean:
 
 ```{python}
-sns.relplot(data=subset_enso, kind="line", x="season", y="snow").figure.set_size_inches(
+sns.relplot(data=subset_enso.to_pandas(), kind="line", x="season", y="snow").figure.set_size_inches(
     8, 4
 )
 ```
@@ -610,23 +620,23 @@ To assess this further, we can use regression plots.
 [`seaborn.lmplot`](https://seaborn.pydata.org/generated/seaborn.lmplot.html#seaborn.lmplot) plots the data and a linear regression model fit:
 
 ```{python}
-sns.lmplot(data=subset_enso, x="season", y="snow").figure.set_size_inches(8, 4)
+sns.lmplot(data=subset_enso.to_pandas(), x="season", y="snow").figure.set_size_inches(8, 4)
 ```
 
 Note that you can overlay multiple plots, as long as they share the same axis, by running them in the same Jupyter cell or, if outside Jupyter, calling them before calling `matplotlib.pyplot.show()`. In our case, the result is very busy and not great however:
 
 ```{python}
-sns.relplot(data=subset_enso, kind="line", x="season", y="snow").figure.set_size_inches(
+sns.relplot(data=subset_enso.to_pandas(), kind="line", x="season", y="snow").figure.set_size_inches(
     8, 4
 )
 
-sns.lmplot(data=subset_enso, x="season", y="snow").figure.set_size_inches(8, 4)
+sns.lmplot(data=subset_enso.to_pandas(), x="season", y="snow").figure.set_size_inches(8, 4)
 ```
 
 You can get the regression lines across various categories by passing a categorical variable to the `hue` argument:
 
 ```{python}
-sns.lmplot(data=subset_enso, x="season", y="snow", hue="enso").figure.set_size_inches(
+sns.lmplot(data=subset_enso.to_pandas(), x="season", y="snow", hue="enso").figure.set_size_inches(
     8, 4
 )
 ```
@@ -651,14 +661,14 @@ They should look like the following:
 el_nino_seasons = subset_enso.filter(pl.col("enso") == "El Niño")
 
 sns.relplot(
-    data=el_nino_seasons, kind="line", x="season", y="snow"
+    data=el_nino_seasons.to_pandas(), kind="line", x="season", y="snow"
 ).figure.set_size_inches(7, 4)
 ```
 
 ```{python}
 #| echo: false
 
-sns.lmplot(data=el_nino_seasons, x="season", y="snow").figure.set_size_inches(7, 4)
+sns.lmplot(data=el_nino_seasons.to_pandas(), x="season", y="snow").figure.set_size_inches(7, 4)
 ```
 
 :::
@@ -690,7 +700,7 @@ low_stations = el_nino_seasons.filter(pl.col("elevation") <= 1100)
 
 <!-- ```{python} -->
 <!-- sns.lmplot( -->
-<!-- 	data=low_stations, -->
+<!-- 	data=low_stations.to_pandas(), -->
 <!-- 	x="season", -->
 <!-- 	y="snow" -->
 <!-- ).figure.set_size_inches(8, 4) -->
@@ -708,7 +718,7 @@ By default, `catplot` displays a cloud of markers for each category:
 
 ```{python}
 sns.catplot(
-    data=subset_enso, x="enso", y="snow", order=["La Niña", "Neutral", "El Niño"]
+    data=subset_enso.to_pandas(), x="enso", y="snow", order=["La Niña", "Neutral", "El Niño"]
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -718,7 +728,7 @@ sns.catplot(
 
 ```{python}
 sns.catplot(
-    data=subset_enso,
+    data=subset_enso.to_pandas(),
     x="enso",
     y="snow",
     kind="box",
@@ -732,7 +742,7 @@ For violin plots, pass `violin` to `kind`:
 
 ```{python}
 sns.catplot(
-    data=subset_enso,
+    data=subset_enso.to_pandas(),
     x="enso",
     y="snow",
     kind="violin",
@@ -749,7 +759,7 @@ sns.catplot(
 By default `displot` draws histograms (the default for the `kind` argument is `hist` and it uses [`seaborn.histplot`](https://seaborn.pydata.org/generated/seaborn.histplot.html) under the hood):
 
 ```{python}
-sns.displot(data=subset_enso, x="snow", hue="enso").figure.set_size_inches(8, 4)
+sns.displot(data=subset_enso.to_pandas(), x="snow", hue="enso").figure.set_size_inches(8, 4)
 ```
 
 We can see that there is more data in the left bins for El Niño and more in the right bins for La Niña but it is not the best plot to tell our story.
@@ -762,7 +772,7 @@ The value for `cut` sets how far the evaluation grid extends past the extreme da
 
 ```{python}
 sns.displot(
-    data=subset_enso, x="snow", hue="enso", kind="kde", cut=0
+    data=subset_enso.to_pandas(), x="snow", hue="enso", kind="kde", cut=0
 ).figure.set_size_inches(8, 4)
 ```
 
@@ -775,7 +785,7 @@ This is even worse than the histogram to tell our story. It is not a great plot 
 This can be achieved by passing the value `ecdf` in the `kind` argument of the `displot` (which uses [`seaborn.ecdfplot`](https://seaborn.pydata.org/generated/seaborn.ecdfplot.html) under the hood):
 
 ```{python}
-sns.displot(data=subset_enso, x="snow", hue="enso", kind="ecdf").figure.set_size_inches(
+sns.displot(data=subset_enso.to_pandas(), x="snow", hue="enso", kind="ecdf").figure.set_size_inches(
     8, 4
 )
 ```
