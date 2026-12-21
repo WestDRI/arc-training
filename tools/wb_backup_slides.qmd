@@ -1,0 +1,1051 @@
+---
+title: How to set up a proper backup system on your computer
+author: Marie-Hélène Burle
+date: 2027-03-23
+date-format: long
+execute:
+  freeze: auto
+  cache: true
+  error: true
+  echo: true
+format:
+  revealjs:
+    embed-resources: true
+    theme: [default, ../revealjs.scss]
+    logo: /img/favicon_sfudrac.png
+    highlight-style: vim-dark
+    code-line-numbers: false
+    template-partials:
+      - ../title-slide.html
+    pointer:
+      color: "#b5111b"
+      pointerSize: 32
+    link-external-newwindow: true
+    footer: <a href="wb_backup.qmd"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="rgb(153, 153, 153)" class="bi bi-arrow-90deg-up" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M4.854 1.146a.5.5 0 0 0-.708 0l-4 4a.5.5 0 1 0 .708.708L4 2.707V12.5A2.5 2.5 0 0 0 6.5 15h8a.5.5 0 0 0 0-1h-8A1.5 1.5 0 0 1 5 12.5V2.707l3.146 3.147a.5.5 0 1 0 .708-.708l-4-4z"/></svg>&nbsp;Back to webinar page</a>
+    auto-stretch: false
+revealjs-plugins:
+  - pointer
+---
+
+## {.center}
+
+*Disks fail, people make mistakes, ransomware encrypts, agents delete*
+
+*This webinar is about principles and habits. The tools are only examples: which one you choose depends on your OS, your data, and where you want to store your backups*
+
+# 1. Why back up?
+
+## What can go wrong? {.center}
+
+- Hardware failure, theft, loss, fire
+- Human error: `rm -rf`, overwriting a file, a bad Git command
+- Ransomware: it now goes after the backups first
+- AI agents roaming your system
+
+:::{.fragment}
+
+:::{.emph}
+
+Whatever the cause, a backup turns a catastrophe into an inconvenience
+
+:::
+
+:::
+
+## What is a backup? {.center}
+
+A copy of your data that:
+
+- is stored separately from the original
+- survives whatever happens to your computer
+- keeps previous versions of your files
+- can be restored when you need it
+
+## What a backup is not {.center}
+
+- **A copy on the same disk**: it dies with the disk
+- **RAID**: it protects against a failing drive, not against deletion, fire, or theft
+- **Sync services** (Dropbox, OneDrive, Google Drive, iCloud): they faithfully replicate your mistakes to the cloud and keep deleted files for a limited time only
+- **Version control**: it protects the code you commit and push, not your data, your dotfiles, or the manuscript on your laptop
+- **Local snapshots**: they live on the machine that is under attack
+
+Version control and backups complement each other: use both
+
+## The 3-2-1 rule {.center}
+
+::::{.columns}
+
+:::{.column width="32%"}
+
+:::{.emph}
+
+<span style="font-size: 4rem;">3</span>
+
+:::
+
+copies of your data \
+(the original and 2 backups)
+
+:::
+
+:::{.column width="2%"}
+:::
+
+:::{.column width="32%"}
+
+:::{.emph}
+
+<span style="font-size: 4rem;">2</span>
+
+:::
+
+different devices \
+(e.g. an external drive and a server)
+
+:::
+
+:::{.column width="2%"}
+:::
+
+:::{.column width="32%"}
+
+:::{.emph}
+
+<span style="font-size: 4rem;">1</span>
+
+:::
+
+copy offsite \
+(fire, theft, flood)
+
+:::
+
+::::
+
+➔ **And since ransomware deletes backups: keep one copy offline or out of reach of your computer**
+
+## How much can you afford to lose? {.center}
+
+Two questions size your backup system:
+
+**RPO** (recovery point objective): how much work can you afford to redo? \
+➔ It sets **how often** you back up
+
+**RTO** (recovery time objective): how long can you afford to be without your files? \
+➔ It sets **where** you back up to: a drive on your desk restores faster than a cloud bucket
+
+## What to back up? {.center}
+
+- What you cannot recreate: manuscripts, theses, lab notebooks, field data, photos, talks, figures
+- What is hard to recreate: dotfiles, SSH and GPG keys, password manager vaults, browser profiles, bookmarks, email archives
+- The lock files of your environments (`uv.lock`, `renv.lock`, `environment.yml`) rather than the environments themselves
+- Your configuration files and the list of installed packages
+
+Rule of thumb: back up your home directory, plus `/etc` on Linux
+
+# 2. Encrypt
+
+## Why encrypt backups? {.center}
+
+A backup gathers everything that matters to you in one place \
+(unpublished results, participant data, keys, tokens, passwords)
+
+Backups leave your machine: external drives get lost or stolen, cloud storage gets breached, a server you rent is not yours
+
+Full-disk encryption protects your computer at rest. It does not follow the files out of it
+
+:::{.emph}
+
+**Backups must be encrypted, wherever they are stored**
+
+:::
+
+## Client-side encryption {.center}
+
+```{dot}
+//| echo: false
+//| fig-width: 9
+//| fig-height: 1.75
+
+digraph G {
+    bgcolor="transparent"
+    rankdir=LR
+    nodesep=0.3
+    ranksep=0.45
+
+    node [shape=box, style="rounded,filled", fillcolor="#e9eef2", color="#607080", fontcolor="#1a1a1a",
+          fontname="Helvetica, Arial, sans-serif", fontsize=15, penwidth=1.2, margin="0.16,0.08"]
+    edge [color="#607080", penwidth=1.3, arrowsize=0.75]
+
+    subgraph cluster_machine {
+        label="Your computer"
+        fontname="Helvetica, Arial, sans-serif"
+        fontsize=16
+        fontcolor="#333333"
+        color="#999999"
+        style="rounded,dashed"
+        penwidth=1.3
+
+        files    [label="Files", width=0.8]
+        chunk    [label="Chunks", width=0.95]
+        dedup    [label="De-duplicate", width=1.45]
+        compress [label="Compress", width=1.25]
+        encrypt  [label="Encrypt", fillcolor="#f9d6d9", color="#b5111b", width=1]
+        key      [label="passphrase ➔ key", fontsize=13, fontcolor="#333333", width=1.6]
+        files -> chunk -> dedup -> compress -> encrypt
+        key -> encrypt [style=dashed, arrowhead=none]
+        { rank=same; encrypt; key }
+    }
+
+    repo [label="Repository\n(ciphertext only)", width=1.95]
+    encrypt -> repo
+}
+```
+
+Everything happens on your computer, before anything is uploaded
+
+The repository only ever receives ciphertext: contents, file names, directory structure, and metadata
+
+➔ You can back up to storage you do not fully trust
+
+## Authentication {.center}
+
+Encryption hides your data. It does not tell you whether the backup was altered or corrupted
+
+The three tools use **authenticated encryption**: each chunk carries a message authentication code (MAC) that is verified when the chunk is read
+
+- restic and rustic: AES-256-CTR with a Poly1305-AES MAC
+- BorgBackup: AES-256-CTR with HMAC-SHA256 (or BLAKE2b)
+
+## Passphrase and key {.center}
+
+Your passphrase does not encrypt the data directly
+
+- A random **key** encrypts the data
+- Your passphrase encrypts that key
+- A deliberately slow key derivation function (scrypt for restic and rustic, PBKDF2 for BorgBackup) turns your passphrase into the key that locks it ➔ brute-forcing a weak passphrase is slow, but not impossible
+
+The encrypted key is stored in the repository (restic, rustic, and Borg's `repokey` mode) or in a file on your computer (Borg's `keyfile` mode)
+
+## No recovery {.center}
+
+:::{.emph}
+
+**Lose the passphrase (or the key file) and your backups are gone**
+
+:::
+
+- Use a long passphrase, generated and stored in your password manager (e.g. [KeePassXC](https://github.com/keepassxreboot/keepassxc))
+- Keep a paper or offline copy in a safe place: you will need it when the computer holding your password manager is the one that died
+- In Borg's `keyfile` mode, the key lives only on your computer: export it and store it elsewhere
+
+# 3. De-duplicate
+
+## De-duplication {.center}
+
+```{dot}
+//| echo: false
+//| fig-width: 7.5
+//| fig-height: 2.5
+
+digraph G {
+    bgcolor="transparent"
+    rankdir=LR
+    ranksep=1.0
+    nodesep=0.30
+
+    node [shape=plaintext, fontname="Helvetica, Arial, sans-serif", fontsize=15]
+    edge [color="#607080", penwidth=1.4, arrowsize=0.8, fontsize=12, fontcolor="#333333"]
+
+    mon [label=<
+      <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#ffffff">
+        <tr>
+          <td align="left" border="0" width="92"><font point-size="15">Monday</font></td>
+          <td bgcolor="#4e79a7"><font color="white">A</font></td>
+          <td bgcolor="#59a14f"><font color="white">B</font></td>
+          <td bgcolor="#e15759"><font color="white">C</font></td>
+          <td bgcolor="#b07aa1"><font color="white">D</font></td>
+        </tr>
+      </table>>];
+
+    tue [label=<
+      <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#ffffff">
+        <tr>
+          <td align="left" border="0" width="92"><font point-size="15">Tuesday</font></td>
+          <td bgcolor="#4e79a7"><font color="white">A</font></td>
+          <td bgcolor="#59a14f"><font color="white">B</font></td>
+          <td bgcolor="#f28e2b">C&#8242;</td>
+          <td bgcolor="#b07aa1"><font color="white">D</font></td>
+        </tr>
+      </table>>];
+
+    wed [label=<
+      <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#ffffff">
+        <tr>
+          <td align="left" border="0" width="92"><font point-size="15">Wednesday</font></td>
+          <td bgcolor="#4e79a7"><font color="white">A</font></td>
+          <td bgcolor="#59a14f"><font color="white">B</font></td>
+          <td bgcolor="#f28e2b">C&#8242;</td>
+          <td bgcolor="#b07aa1"><font color="white">D</font></td>
+          <td bgcolor="#76b7b2">E</td>
+        </tr>
+      </table>>];
+
+    repo [label=<
+      <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#ffffff">
+        <tr>
+          <td align="center" colspan="6" border="0"><font point-size="15">Repository</font></td>
+        </tr>
+        <tr>
+          <td bgcolor="#4e79a7"><font color="white">A</font></td>
+          <td bgcolor="#59a14f"><font color="white">B</font></td>
+          <td bgcolor="#e15759"><font color="white">C</font></td>
+          <td bgcolor="#f28e2b">C&#8242;</td>
+          <td bgcolor="#b07aa1"><font color="white">D</font></td>
+          <td bgcolor="#76b7b2">E</td>
+        </tr>
+        <tr>
+          <td align="center" colspan="6" border="0"><font point-size="12">6 chunks stored, not 13</font></td>
+        </tr>
+      </table>>];
+
+    mon -> repo [label="A B C D"]
+    tue -> repo [label="C&#8242; only"]
+    wed -> repo [label="E only"]
+}
+```
+
+- Files are cut into variable-size **chunks**, at boundaries determined by the content: inserting data at the top of a file does not shift every chunk
+- Each chunk is hashed. A chunk that is already in the repository is not stored again
+- A snapshot is only a list of references to chunks
+
+## What it means for you {.center}
+
+- Backing up unchanged data costs nothing ➔ **back up often**
+- A file changed a little only stores its new chunks ➔ ideal for large files (virtual disks, databases, big notebooks)
+- Moving or renaming files stores nothing new
+- Several computers can share one repository
+- New chunks are compressed (zstd for restic and rustic; lz4 by default for BorgBackup)
+- Files that are already compressed or encrypted (zip, jpg, mp4, gpg) do not benefit: a tiny change rewrites the whole file
+
+# 4. Good habits
+
+## Automate {.center}
+
+A backup you have to remember to run does not get run
+
+- Schedule it (a systemd timer or cron on Linux, launchd on macOS, the Task Scheduler on Windows)
+- Make it frequent: with de-duplication, a new snapshot of unchanged data takes seconds
+- Make sure a new run does not start while the previous one is still running
+
+## Verify your backups {.center}
+
+- **Check** the repository regularly (`restic check`, `borg check`): it detects bit rot and missing or altered files
+- **Test restores**: a backup you have never restored from is a hope, not a backup. Restore a few files now and then, and test a full recovery once
+- **Monitor**: be notified when a backup fails. A backup that has been failing silently for three months is not a backup
+
+## Keep one copy out of reach {.center}
+
+Ransomware (and a rogue agent) runs with your privileges: it can reach every backup you can reach
+
+- Unplug the external drive between backups
+- Or serve the repository in **append-only** mode: new backups can be added, old ones cannot be deleted or modified
+- Do not leave a backup drive or network share permanently mounted on your computer
+
+## Back up before you take risks {.center}
+
+- Before an OS upgrade, a reinstallation, or repartitioning
+- Before letting an agent loose on something that matters: a snapshot takes seconds and lets you go back in time
+- Before mass edits: refactoring scripts, `sed` over a whole tree, "clean up" scripts written by an agent
+
+With agents: commit and push often (for code) **and** back up often (for everything else)
+
+## Keep it lean {.center}
+
+- **Exclude** what you can rebuild: caches, package managers' caches, `node_modules`, virtual environments, the trash, temporary files
+- **Prune** old snapshots with a retention policy so that the repository does not grow forever
+- Never put the repository inside a directory you back up
+
+## Passwords in scripts {.center}
+
+Automation needs the passphrase without a prompt. Do not leave it in clear text: let a password manager provide it
+
+```{.bash}
+export BORG_PASSCOMMAND='pass show backup'
+export RESTIC_PASSWORD_COMMAND='pass show backup'
+```
+
+An agent (or malware) that runs with your privileges can get to it anyway \
+➔ This is why one copy must be offline or append-only
+
+# 5. Three tools
+
+## restic, rustic, BorgBackup {.center}
+
+|   | restic | rustic | BorgBackup |
+|:--|:--|:--|:--|
+| Written in | Go, since 2014 | Rust, since 2022 | Python and C, since 2015 |
+| Repository format | restic | restic | Borg |
+| Systems | Linux, macOS, Windows, BSD | Linux, macOS, Windows, BSD | Linux, macOS, BSD |
+| Remote storage | SFTP, REST server, S3, Azure, GCS, rclone | Same, plus OneDrive, Google Drive, Dropbox, WebDAV, etc. | SSH |
+| Configuration | Command line | Command line, TOML profiles, hooks | Command line |
+
+## restic and rustic share a format {.center}
+
+rustic reads and writes **restic repositories**
+
+- Use both on the same repository and verify the backups of one with the other
+- rustic was started by a restic contributor who wanted a faster pace: it adds configuration profiles, hooks, cold storage support, and lock-free operation
+- rustic needs less memory
+
+:::{.note}
+
+Never run `restic prune` while a rustic command may be writing to the repository: restic takes a lock that rustic ignores
+
+:::
+
+## Which one should you pick? {.center}
+
+- Windows without WSL ➔ restic or rustic (Borg has no native Windows version)
+- Backing up to cloud storage ➔ restic or rustic
+- A server you control, with SSH ➔ Borg (or restic and rustic over SFTP or a REST server)
+- Configuration files and hooks out of the box ➔ rustic
+- The longest track record ➔ restic or Borg
+
+➔ Whatever you pick: test it, automate it, and make sure it keeps running
+
+# 6. restic
+
+## restic {.center}
+
+[restic](https://github.com/restic/restic) is a fast, secure, open source backup program written in Go
+
+- Linux, macOS, Windows, FreeBSD, OpenBSD
+- A single binary, no daemon: run it when you want or schedule it
+- [Documentation](https://restic.readthedocs.io/en/stable/) and [forum](https://forum.restic.net/)
+
+## restic: installation {.center}
+
+[Installation instructions](https://restic.readthedocs.io/en/stable/020_installation.html)
+
+```{.bash}
+sudo pacman -S restic     # Arch Linux
+brew install restic       # macOS
+scoop install restic      # Windows
+```
+
+Or download the [official single-file binary](https://github.com/restic/restic/releases/latest) and run it
+
+## restic: help {.center}
+
+```{.bash}
+restic --help
+restic backup --help
+```
+
+## restic: create a repository {.center}
+
+The **repository** is where your backups are stored \
+A password is required to access it
+
+```{.bash}
+export RESTIC_REPOSITORY=/mnt/usb/restic-repo
+export RESTIC_PASSWORD_FILE=$HOME/.config/restic/password
+restic init
+```
+
+:::{.note}
+
+Without environment variables: \
+`restic -r /mnt/usb/restic-repo init`
+
+:::
+
+## restic: where to store the repository {.center}
+
+| Location | Repository |
+|:--|:--|
+| Local directory | `/mnt/usb/restic-repo` |
+| SFTP server | `sftp:user@host:/srv/restic-repo` |
+| REST server | `rest:https://user:pass@host:8000/` |
+| Amazon S3 (or compatible) | `s3:s3.us-east-1.amazonaws.com/bucket_name` |
+| Backblaze B2 | `b2:bucketname` |
+| Azure Blob Storage | `azure:container:/` |
+| Google Cloud Storage | `gs:bucket:/` |
+| Anything [rclone](https://github.com/rclone/rclone) can access | `rclone:remote:path` |
+
+Credentials for the cloud services are passed through environment variables
+
+## restic: back up {.center}
+
+```{.bash}
+restic backup ~/work
+```
+
+Each backup creates a **snapshot**: the state of your files at that moment
+
+:::{.note}
+
+On Windows, add `--use-fs-snapshot` to back up locked files through the Volume Shadow Copy Service
+
+:::
+
+## restic: back up again {.center}
+
+```{.bash}
+restic --verbose backup ~/work
+```
+
+```
+repository a14e5863 opened (version 2, compression level auto)
+using parent snapshot 40dc1520
+scan finished in 1.881s: 5307 files, 1.720 GiB
+Files:           0 new,     0 changed,  5307 unmodified
+Dirs:            0 new,     0 changed,  1867 unmodified
+Added to the repository: 0 B   (0 B   stored)
+processed 5307 files, 1.720 GiB in 0:03
+snapshot 79766175 saved
+```
+
+De-duplication at work: 1.7 GiB scanned, nothing added, a new complete snapshot
+
+## restic: select what to back up {.center}
+
+```{.bash}
+restic backup ~ --exclude-caches --one-file-system
+restic backup ~ --exclude-file ~/.config/restic/excludes.txt
+restic backup ~/work --dry-run -vv
+```
+
+```{.bash}
+# ~/.config/restic/excludes.txt
+$HOME/*/.cache/*
+node_modules
+.venv
+*.pyc
+```
+
+## restic: snapshots {.center}
+
+```{.bash}
+restic snapshots
+```
+
+shows the ID, time, host, tags, and paths of each snapshot
+
+```{.bash}
+restic ls latest                  # files in a snapshot
+restic find chapter3.md           # snapshots containing a file
+restic backup ~/work --tag projectX   # tag a snapshot
+```
+
+## restic: restore {.center}
+
+Restore a whole snapshot into a directory:
+
+```{.bash}
+restic restore latest --target /tmp/restore
+```
+
+Restore some files only:
+
+```{.bash}
+restic restore latest --target /tmp/restore --include /home/user/thesis
+```
+
+:::{.note}
+
+`latest` can be replaced by the ID of any snapshot
+
+:::
+
+## restic: browse your backups {.center}
+
+Mount the repository and browse all the snapshots with your file manager:
+
+```{.bash}
+mkdir /mnt/restic
+restic mount /mnt/restic
+```
+
+Quit with Ctrl-c or unmount with `umount /mnt/restic`
+
+Print a file to stdout:
+
+```{.bash}
+restic dump latest ~/thesis/chapter3.md
+```
+
+:::{.note}
+
+Mounting requires FUSE: possible on Linux, macOS, and FreeBSD, not on Windows
+
+:::
+
+## restic: verify {.center}
+
+```{.bash}
+restic check
+```
+
+checks the structure of the repository \
+`--read-data` also reads and verifies all the data (it downloads everything for a remote repository) \
+`--read-data-subset=5%` verifies a random subset
+
+:::{.emph}
+
+**And restore files from time to time: this is the only test that matters**
+
+:::
+
+## restic: retention {.center}
+
+`forget` removes snapshots according to a policy. `prune` then deletes the data that only they used
+
+```{.bash}
+restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 \
+    --prune --dry-run
+restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
+```
+
+- Snapshots are grouped by host and paths. The policy applies to each group
+- `--keep-within 7d` keeps everything from the last 7 days
+- `--dry-run` first. Always
+
+## restic: automate {.center}
+
+restic does not schedule anything: use a timer, cron, or the Task Scheduler \
+([Scripting](https://restic.readthedocs.io/en/stable/075_scripting.html))
+
+The exit code tells your script how the backup went:
+
+- `0`: success
+- `1`: fatal error, no snapshot was created
+- `3`: some files could not be read (incomplete snapshot)
+- `12`: wrong password
+
+## restic: a second repository {.center}
+
+Copy the snapshots to an offsite repository:
+
+```{.bash}
+restic -r sftp:user@host:/srv/restic-repo init \
+    --copy-chunker-params --from-repo /mnt/usb/restic-repo
+restic -r sftp:user@host:/srv/restic-repo copy --from-repo /mnt/usb/restic-repo
+```
+
+:::{.note}
+
+`--copy-chunker-params` makes the two repositories cut files into identical chunks, so that de-duplication also works across them
+
+:::
+
+# 7. rustic
+
+## rustic {.center}
+
+[rustic](https://github.com/rustic-rs/rustic) is a restic-compatible backup tool written in Rust
+
+- Same repository format as restic
+- Low memory and CPU usage
+- Lock-free operations
+- Adds configuration profiles, hooks, more backends, and cold storage support
+- Linux, macOS, Windows, BSD
+
+:::{.note}
+
+The project moves faster than restic. Its website still labels its tools *beta* and advises against using them for production backups: test thoroughly before you rely on it
+
+:::
+
+## rustic: installation {.center}
+
+[Installation instructions](https://rustic.cli.rs/docs/installation.html)
+
+```{.bash}
+brew install rustic        # macOS
+scoop install rustic       # Windows
+cargo binstall rustic-rs
+```
+
+Or download a binary from the [releases page](https://github.com/rustic-rs/rustic/releases)
+
+## rustic: configuration profile {.center}
+
+rustic reads its options from a TOML file (`~/.config/rustic/rustic.toml`), so everyday commands need no arguments
+
+```{.toml}
+[repository]
+repository = "/mnt/usb/rustic-repo"
+password-file = "/home/me/.config/rustic/password"
+
+[forget]
+keep-daily = 14
+keep-weekly = 5
+
+[[backup.snapshots]]
+name = "home"
+sources = ["/home/me"]
+```
+
+`rustic -P work` reads `work.toml` instead
+
+## rustic: back up {.center}
+
+```{.bash}
+rustic init
+rustic backup            # all the snapshots defined in the profile
+rustic snapshots
+```
+
+Without a profile:
+
+```{.bash}
+rustic backup --init ~/work --glob '!*.c' --glob-file excludes.txt --git-ignore
+```
+
+## rustic: restore {.center}
+
+```{.bash}
+rustic restore latest /tmp/restore
+rustic restore latest:/home/me/thesis/ ~/thesis/
+```
+
+Browse with FUSE (Linux only) or with any WebDAV client:
+
+```{.bash}
+rustic mount /mnt/rustic
+rustic webdav
+```
+
+## rustic: hooks {.center}
+
+Run commands before or after a backup, or when it fails:
+
+```{.toml}
+[backup.hooks]
+run-after = ["notify-send 'Backup finished'"]
+run-failed = ["notify-send 'Backup failed!'"]
+```
+
+Backup metrics can be pushed to Prometheus or OpenTelemetry
+
+## rustic: verify, prune, copy {.center}
+
+```{.bash}
+rustic check --read-data
+rustic forget --keep-daily 7 --keep-weekly 5 --prune
+```
+
+Lock-free: a backup and a prune can run at the same time \
+prune only deletes data marked for removal for more than 23 hours (`--keep-delete`)
+
+Copy the snapshots to the repository of another profile:
+
+```{.bash}
+rustic copy --target offsite
+```
+
+# 8. BorgBackup
+
+## BorgBackup {.center}
+
+[BorgBackup](https://github.com/borgbackup/borg) (Borg) is a deduplicating backup program with optional compression and authenticated encryption
+
+- Written in Python, with the performance-critical parts in C
+- Linux, macOS, BSD. No native Windows version (WSL only)
+- Remote repositories are accessed through SSH, so Borg must be installed on the server too
+- [Documentation](https://borgbackup.readthedocs.io/en/stable/)
+
+## BorgBackup: installation {.center}
+
+```{.bash}
+sudo pacman -S borg          # Arch Linux
+brew install borgbackup      # macOS
+sudo apt install borgbackup  # Debian, Ubuntu
+```
+
+[Installation instructions](https://borgbackup.readthedocs.io/en/stable/installation.html)
+
+## BorgBackup: create a repository {.center}
+
+```{.bash}
+export BORG_REPO=/mnt/usb/borgrepo
+borg init --encryption=repokey
+```
+
+The encryption mode is chosen once, at creation. It cannot be changed later
+
+| Mode | Encrypted | Key stored |
+|:--|:--:|:--|
+| `repokey` | Yes | In the repository |
+| `keyfile` | Yes | On your computer |
+| `authenticated` | No | In the repository |
+| `none` | No | Not recommended |
+
+## BorgBackup: create an archive {.center}
+
+```{.bash}
+borg create --stats --progress ::laptop-{now} ~ \
+    --exclude-caches --one-file-system
+```
+
+- `REPO::ARCHIVE`: with `BORG_REPO` set, `::archive-name` is enough
+- `{hostname}`, `{now}`, and `{user}` are placeholders expanded in archive names
+
+## BorgBackup: back up again {.center}
+
+```{.bash}
+borg create --stats ::laptop-tue ~/thesis
+```
+
+```
+                       Original size      Compressed size    Deduplicated size
+This archive:               30.35 kB             13.54 kB                 79 B
+All archives:               60.68 kB             27.07 kB             15.56 kB
+
+                       Unique chunks         Total chunks
+Chunk index:                       9                   12
+```
+
+De-duplication at work: a chapter was edited, 79 B were added
+
+## BorgBackup: list {.center}
+
+```{.bash}
+borg list --short
+```
+
+```
+laptop-mon
+laptop-tue
+```
+
+Without `--short`, each archive is listed with its time and a hash
+
+```{.bash}
+borg list ::laptop-tue              # files in an archive
+borg info ::laptop-tue              # details of an archive
+borg diff ::laptop-mon laptop-tue   # what changed between two archives
+```
+
+## BorgBackup: restore {.center}
+
+```{.bash}
+borg extract ::laptop-tue
+```
+
+:::{.emph}
+
+Files are extracted relative to the current directory
+
+:::
+
+Extract some files only (dry-run first):
+
+```{.bash}
+borg extract --list --dry-run ::laptop-tue thesis/chapter2.md
+borg extract ::laptop-tue thesis/chapter2.md
+```
+
+## BorgBackup: browse your backups {.center}
+
+```{.bash}
+borg mount /mnt/usb/borgrepo /mnt/borg
+# ls /mnt/borg
+borg umount /mnt/borg
+```
+
+A single archive can be mounted too: `borg mount ::laptop-tue /mnt/borg`
+
+## BorgBackup: retention {.center}
+
+```{.bash}
+borg prune --list --dry-run --glob-archives 'laptop-*' \
+    --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+```
+
+prune applies to **all** the archives unless you restrict it \
+Then `borg compact` frees the space used by the deleted archives
+
+## BorgBackup: verify {.center}
+
+```{.bash}
+borg check
+borg check --verify-data
+```
+
+## BorgBackup: passphrase and key {.center}
+
+Export the key and store it in a safe place:
+
+```{.bash}
+borg key export --paper /mnt/usb/borgrepo > borg-key.txt
+```
+
+Change the passphrase:
+
+```{.bash}
+borg key change-passphrase
+```
+
+## BorgBackup: automate {.center}
+
+```{.bash}
+#!/bin/sh
+# ~/.local/bin/backup.sh
+export BORG_REPO=ssh://user@host:22/~/backup/main
+export BORG_PASSCOMMAND='pass show backup'
+
+borg create --stats ::'{hostname}-{now}' ~ \
+    --exclude-caches --one-file-system &&
+borg prune --glob-archives '{hostname}-*' \
+    --keep-daily 7 --keep-weekly 4 --keep-monthly 6 &&
+borg compact
+```
+
+Run it daily with a timer \
+([Automating backups](https://borgbackup.readthedocs.io/en/stable/quickstart.html#automating-backups))
+
+## BorgBackup: append-only mode {.center}
+
+On the backup server, restrict the client's SSH key to Borg in append-only mode:
+
+```{.bash}
+# ~/.ssh/authorized_keys on the server
+command="borg serve --append-only",restrict ssh-ed25519 AAAA...
+```
+
+- The client can add backups. It can never delete or overwrite old ones
+- Even after a delete, the old data stays in the repository until `borg compact` is run from a trusted machine
+
+:::{.note}
+
+Add `--restrict-to-path /srv/borg` so that the key can only access the repository
+
+:::
+
+## Borg2 {.center}
+
+Borg2 is a major rewrite: new repository format, new command-line syntax, Windows support
+
+- Still in beta: the release notes say *"only for testing on new repos. Do not use for production"*
+- It cannot read Borg 1 repositories: `borg transfer` moves the archives over
+- ➔ Use the stable Borg 1.4 for now
+
+# 9. Putting it all together
+
+## restic: your own append-only server {.center}
+
+[rest-server](https://github.com/restic/rest-server) serves restic and rustic repositories over HTTP(S)
+
+On a machine you trust:
+
+```{.bash}
+rest-server --path /srv/restic --append-only --tls
+```
+
+On your computer:
+
+```{.bash}
+restic -r rest:https://user:pass@host:8000/ init
+restic -r rest:https://user:pass@host:8000/ backup ~ --exclude-caches
+```
+
+:::{.note}
+
+With `--tls`, put the certificate and its private key at the root of the data directory
+
+:::
+
+## restic: maintain an append-only repository {.center}
+
+`forget` and `prune` need the right to delete: run them from a machine you trust, through a channel that allows deletions (e.g. SFTP), not through the append-only server
+
+```{.bash}
+restic forget --keep-within 30d --prune
+```
+
+:::{.note}
+
+With append-only repositories, use `--keep-within`: with other policies, snapshots injected by an attacker could push your real snapshots out of the retention window
+
+:::
+
+## Automate on Linux: a systemd timer {.center}
+
+Two files in `~/.config/systemd/user/`:
+
+::::{.columns}
+
+:::{.column width="47%"}
+
+```{.ini}
+# backup.service
+[Unit]
+Description=Backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/backup.sh
+```
+
+:::
+
+:::{.column width="6%"}
+:::
+
+:::{.column width="47%"}
+
+```{.ini}
+# backup.timer
+[Unit]
+Description=Daily backup
+
+[Timer]
+OnCalendar=*-*-* 12:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+:::
+
+::::
+
+```{.bash}
+systemctl --user daemon-reload
+systemctl --user enable --now backup.timer
+systemctl --user list-timers          # next runs
+journalctl --user -u backup.service   # log of the runs
+```
+
+## Databases, virtual machines, containers {.center}
+
+Files that change while they are being read can be backed up in an inconsistent state
+
+- Databases: dump them first
+- Virtual machines: shut them down or use their own snapshot facility
+- Containers: back up their volumes
+
+restic and Borg can store the output of a command directly:
+
+```{.bash}
+restic backup --stdin-from-command --stdin-filename db.sql -- mysqldump mydb
+borg create --content-from-command ::db.sql -- mysqldump mydb
+```
+
+## Going further {.center}
+
+- **Your phone** holds your photos and your second factors: back it up too
+- **Wrappers** such as [resticprofile](https://github.com/creativeprojects/resticprofile) (for restic) and [borgmatic](https://github.com/borgmatic-collective/borgmatic) (for Borg) add scheduling, monitoring, and notifications
+- **Other open source options**: [Kopia](https://github.com/kopia/kopia), [Vykar](https://github.com/borgbase/vykar)
+
+## Resources {.center}
+
+- restic: [GitHub repo](https://github.com/restic/restic), [documentation](https://restic.readthedocs.io/en/stable/), [forum](https://forum.restic.net/)
+- rest-server: [GitHub repo](https://github.com/restic/rest-server)
+- rustic: [GitHub repo](https://github.com/rustic-rs/rustic), [documentation](https://rustic.cli.rs/docs/), [comparison with restic](https://rustic.cli.rs/docs/comparison-restic.html)
+- BorgBackup: [GitHub repo](https://github.com/borgbackup/borg), [documentation](https://borgbackup.readthedocs.io/en/stable/)
+- Our webinar [Hardening your system in the age of agents](wb_security.qmd)
