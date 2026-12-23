@@ -5,32 +5,44 @@ author: Marie-Hélène Burle
 
 :::{.def}
 
-
+In this section, we will visualize the data using the classic Python plotting package [matplotlib](https://github.com/matplotlib/matplotlib).
 
 :::
 
+## Loading data
+
+First we need to load the packages for this section:
 
 ```{python}
 import matplotlib.pyplot as plt
 import polars as pl
+```
 
+Then, we create a DataFrame variable called `artists` as we did in the previous section:
+
+```{python}
 artists = pl.read_csv(
     "https://media.githubusercontent.com/media/MuseumofModernArt/collection/refs/heads/main/Artists.csv"
 )
 ```
 
-## Genders
+## Histograms
+
+Let's look at the genders of the MoMA artists:
 
 ```{python}
 gender = artists["Gender"].fill_null("unknown").value_counts(sort=True)
 gender
 ```
 
-Let's start with a [histogram](https://en.wikipedia.org/wiki/Histogram):
+We can plot the data as a [histogram](https://en.wikipedia.org/wiki/Histogram):
 
+<!-- fmt:off -->
 ```{python}
 fig, ax = plt.subplots()
-ax.bar(gender["Gender"], gender["count"]);
+ax.bar(gender["Gender"], gender["count"])
+ax.set_ylabel("Number of artists")
+ax.set_title("Artists in the MoMA collection by gender");
 ```
 
 The labels overlap and this looks ugly. We could rotate the labels 45° or we can plot the histogram horizontally:
@@ -42,8 +54,6 @@ ax.invert_yaxis()
 ax.set_xlabel("Number of artists")
 ax.set_title("Artists in the MoMA collection by gender");
 ```
-
-## Nationalities
 
 ::::{.exo}
 
@@ -70,11 +80,29 @@ Create a similar graph with the 10 most common nationalities.
 <!-- ax.set_title("The 10 most common nationalities in the collection"); -->
 <!-- ``` -->
 
-## Birth years/decades
+We can plot the missing data in a similar fashion:
+
+```{python}
+missing = pl.DataFrame(
+    {"variable": artists.columns, "n_missing": artists.null_count().row(0)}
+)
+missing = missing.sort("n_missing")
+missing
+
+fig, ax = plt.subplots()
+ax.barh(missing["variable"], missing["n_missing"])
+ax.set_xlabel("Number of missing values")
+ax.set_title("Missing values by variable");
+```
+
+We can now look at the birth years of the artists:
 
 ```{python}
 fig, ax = plt.subplots()
-ax.hist(artists["BeginDate"], bins=50);
+ax.hist(artists["BeginDate"], bins=50)
+ax.set_xlabel("Year of birth")
+ax.set_ylabel("Number of artists")
+ax.set_title("Artists by year of birth");
 ```
 
 This doesn't work because unknown dates are coded as `0` in the dataset (instead of `null`). To fix this plot we need to remove those wrong `0` values:
@@ -86,7 +114,8 @@ fig, ax = plt.subplots()
 ax.hist(born["BeginDate"], bins=50)
 ax.set_xlim(1750, 2030)
 ax.set_xlabel("Year of birth")
-ax.set_ylabel("Number of artists");
+ax.set_ylabel("Number of artists")
+ax.set_title("Artists by year of birth");
 ```
 
 ::::{.exo}
@@ -114,8 +143,11 @@ fig, ax = plt.subplots()
 ax.bar(births["decade"], births["len"], width=8)
 ax.set_xlim(1840, 2020)
 ax.set_xlabel("Decade of birth")
-ax.set_ylabel("Number of artists");
+ax.set_ylabel("Number of artists")
+ax.set_title("Artists by decade of birth");
 ```
+
+## Line plots
 
 We can use a [line plot](https://en.wikipedia.org/wiki/Line_chart) instead of a histogram:
 
@@ -125,14 +157,43 @@ ax.plot(births["decade"], births["len"], marker="o")
 ax.set_xlim(1840, 2020)
 ax.set_xlabel("Decade of birth")
 ax.set_ylabel("Number of artists");
+ax.set_title("Artists by decade of birth");
 ```
 
-## Birth decades by genders
-
-We can split the data by gender:
+Let's look at the evolution of the share of women in the MoMA collections over time:
 
 ```{python}
 by_gender = born.filter(pl.col("Gender").is_in(["male", "female"]))
+share = by_gender.group_by("decade").agg((pl.col("Gender") == "female").mean())
+share = share.sort("decade").filter(pl.col("decade") < 2000)
+
+fig, ax = plt.subplots()
+ax.plot(share["decade"], share["Gender"] * 100, marker="o")
+ax.set_xlim(1845, 1995)
+ax.set_ylim(0, 60)
+ax.set_xlabel("Decade of birth")
+ax.set_ylabel("% of artists who are women")
+ax.set_title("Share of women over time");
+```
+
+## More exotic plots
+
+```{python}
+life = artists.filter((pl.col("BeginDate") != 0) & (pl.col("EndDate") != 0))
+sample = life.sample(20, seed=3).sort("BeginDate")
+
+fig, ax = plt.subplots(figsize=(6, 5.5))
+ax.hlines(sample["DisplayName"], sample["BeginDate"], sample["EndDate"])
+ax.axvline(1929, linestyle="--")
+ax.set_xlabel("Year");
+ax.set_title("Artist lifespans");
+```
+
+## Plotting groups
+
+We can group the data by gender:
+
+```{python}
 counts = by_gender.group_by("decade", "Gender").len()
 wide = counts.pivot(on="Gender", index="decade", values="len").fill_null(0)
 wide = wide.sort("decade")
@@ -144,6 +205,7 @@ ax.set_xlim(1840, 2020)
 ax.set_xlabel("Decade of birth")
 ax.set_ylabel("Number of artists")
 ax.legend();
+ax.set_title("Artists by decade of birth and gender");
 ```
 
 This is how we would plot the data split by gender with line plots:
@@ -157,46 +219,7 @@ ax.set_xlim(1840, 2020)
 ax.set_xlabel("Decade of birth")
 ax.set_ylabel("Number of artists")
 ax.legend();
-```
-
-## Share of women over time
-
-```{python}
-share = by_gender.group_by("decade").agg((pl.col("Gender") == "female").mean())
-share = share.sort("decade").filter(pl.col("decade") < 2000)
-
-fig, ax = plt.subplots()
-ax.plot(share["decade"], share["Gender"] * 100, marker="o")
-ax.set_xlim(1845, 1995)
-ax.set_ylim(0, 60)
-ax.set_xlabel("Decade of birth")
-ax.set_ylabel("% of artists who are women");
-```
-
-## Lifespans
-
-```{python}
-life = artists.filter((pl.col("BeginDate") != 0) & (pl.col("EndDate") != 0))
-sample = life.sample(20, seed=3).sort("BeginDate")
-
-fig, ax = plt.subplots(figsize=(6, 5.5))
-ax.hlines(sample["DisplayName"], sample["BeginDate"], sample["EndDate"])
-ax.axvline(1929, linestyle="--")
-ax.set_xlabel("Year");
-```
-
-## Missing data
-
-```{python}
-missing = pl.DataFrame(
-    {"variable": artists.columns, "n_missing": artists.null_count().row(0)}
-)
-missing = missing.sort("n_missing")
-missing
-
-fig, ax = plt.subplots()
-ax.barh(missing["variable"], missing["n_missing"])
-ax.set_xlabel("Number of missing values");
+ax.set_title("Artists by decade of birth and gender");
 ```
 
 ## Subplots
@@ -223,6 +246,21 @@ for ax, country in zip(axs.flat, top4["Nationality"]):
     ax.set_xlim(1750, 2030)
     ax.set_title(country);
 ```
+
+## Styling plots
+
+```{python}
+plt.style.use('fivethirtyeight')
+```
+
+```{python}
+fig, axs = plt.subplots(2, 2, figsize=(6.8, 5), layout="constrained", sharey=True)
+for ax, country in zip(axs.flat, top4["Nationality"]):
+    ax.hist(born.filter(pl.col("Nationality") == country)["BeginDate"], bins=30)
+    ax.set_xlim(1750, 2030)
+    ax.set_title(country);
+```
+<!-- fmt:on -->
 
 ## Saving plots
 
