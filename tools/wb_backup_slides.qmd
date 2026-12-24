@@ -11,7 +11,7 @@ execute:
 format:
   revealjs:
     embed-resources: true
-    theme: [default, ../revealjs.scss]
+    theme: [default, ../revealjs_cyberpunk_dark.scss]
     logo: /img/favicon_sfudrac.png
     highlight-style: vim-dark
     code-line-numbers: false
@@ -27,26 +27,21 @@ revealjs-plugins:
   - pointer
 ---
 
-## {.center}
-
-*Disks fail, people make mistakes, ransomware encrypts, agents delete*
-
-*This webinar is about principles and habits. The tools are only examples: which one you choose depends on your OS, your data, and where you want to store your backups*
-
-# 1. Why back up?
+# On backups
 
 ## What can go wrong? {.center}
 
-- Hardware failure, theft, loss, fire
-- Human error: `rm -rf`, overwriting a file, a bad Git command
-- Ransomware: it now goes after the backups first
+- Hardware failure
+- Theft, loss, fire
+- Human error
+- Ransomware
 - AI agents roaming your system
 
 :::{.fragment}
 
 :::{.emph}
 
-Whatever the cause, a backup turns a catastrophe into an inconvenience
+A backup turns a catastrophe into an inconvenience
 
 :::
 
@@ -63,11 +58,9 @@ A copy of your data that:
 
 ## What a backup is not {.center}
 
-- **A copy on the same disk**: it dies with the disk
-- **RAID**: it protects against a failing drive, not against deletion, fire, or theft
-- **Sync services** (Dropbox, OneDrive, Google Drive, iCloud): they faithfully replicate your mistakes to the cloud and keep deleted files for a limited time only
-- **Version control**: it protects the code you commit and push, not your data, your dotfiles, or the manuscript on your laptop
-- **Local snapshots**: they live on the machine that is under attack
+- **Local copies & snapshots**: they get exposed with the disk
+- **Sync services** (Dropbox, OneDrive, Google Drive, iCloud): they faithfully replicate your mistakes to the cloud & keep deleted files for a limited time
+- **Version control**: it only protects the code you commit & push
 
 Version control and backups complement each other: use both
 
@@ -84,7 +77,7 @@ Version control and backups complement each other: use both
 :::
 
 copies of your data \
-(the original and 2 backups)
+(original + 2 backups)
 
 :::
 
@@ -99,8 +92,8 @@ copies of your data \
 
 :::
 
-different devices \
-(e.g. an external drive and a server)
+different media \
+(e.g. external drive & server)
 
 :::
 
@@ -115,50 +108,34 @@ different devices \
 
 :::
 
-copy offsite \
+offsite copy \
 (fire, theft, flood)
 
 :::
 
 ::::
 
-➔ **And since ransomware deletes backups: keep one copy offline or out of reach of your computer**
-
-## How much can you afford to lose? {.center}
-
-Two questions size your backup system:
-
-**RPO** (recovery point objective): how much work can you afford to redo? \
-➔ It sets **how often** you back up
-
-**RTO** (recovery time objective): how long can you afford to be without your files? \
-➔ It sets **where** you back up to: a drive on your desk restores faster than a cloud bucket
-
 ## What to back up? {.center}
 
-- What you cannot recreate: manuscripts, theses, lab notebooks, field data, photos, talks, figures
-- What is hard to recreate: dotfiles, SSH and GPG keys, password manager vaults, browser profiles, bookmarks, email archives
-- The lock files of your environments (`uv.lock`, `renv.lock`, `environment.yml`) rather than the environments themselves
-- Your configuration files and the list of installed packages
+- What you cannot recreate: manuscripts, theses, lab notebooks, field data, photos, talks
+- What is hard to recreate: dotfiles, SSH & GPG keys, password manager vaults, browser profiles, bookmarks, email archives
+- The lock files of your environments ([uv.lock]{.codelike} & [pyproject.toml]{.codelike}, [renv.lock]{.codelike}, [environment.yml]{.codelike})
+- Your configuration files
+- Lists of installed software & packages
 
-Rule of thumb: back up your home directory, plus `/etc` on Linux
+Rule of thumb: back up your home directory, plus [/etc]{.codelike} on Linux
 
-# 2. Encrypt
+## Exclude from backups {.center}
 
-## Why encrypt backups? {.center}
+- Caches & temporary files
+- Standard data that can be re-downloaded
+- Virtual environments
+- Trash
+- Rendered outputs & scripts outputs
+- Compiled scripts
+- Software & package binaries
 
-A backup gathers everything that matters to you in one place \
-(unpublished results, participant data, keys, tokens, passwords)
-
-Backups leave your machine: external drives get lost or stolen, cloud storage gets breached, a server you rent is not yours
-
-Full-disk encryption protects your computer at rest. It does not follow the files out of it
-
-:::{.emph}
-
-**Backups must be encrypted, wherever they are stored**
-
-:::
+# Encryption
 
 ## Client-side encryption {.center}
 
@@ -239,7 +216,7 @@ The encrypted key is stored in the repository (restic, rustic, and Borg's `repok
 - Keep a paper or offline copy in a safe place: you will need it when the computer holding your password manager is the one that died
 - In Borg's `keyfile` mode, the key lives only on your computer: export it and store it elsewhere
 
-# 3. De-duplicate
+# De-duplication
 
 ## De-duplication {.center}
 
@@ -328,7 +305,7 @@ digraph G {
 - New chunks are compressed (zstd for restic and rustic; lz4 by default for BorgBackup)
 - Files that are already compressed or encrypted (zip, jpg, mp4, gpg) do not benefit: a tiny change rewrites the whole file
 
-# 4. Good habits
+# Good habits
 
 ## Automate {.center}
 
@@ -378,31 +355,18 @@ export RESTIC_PASSWORD_COMMAND='pass show backup'
 An agent (or malware) that runs with your privileges can get to it anyway \
 ➔ This is why one copy must be offline or append-only
 
-# 5. Three tools
+# Example tools
 
-## restic, rustic, BorgBackup {.center}
+## {.center}
 
-|   | restic | rustic | BorgBackup |
-|:--|:--|:--|:--|
-| Written in | Go, since 2014 | Rust, since 2022 | Python and C, since 2015 |
-| Repository format | restic | restic | Borg |
-| Systems | Linux, macOS, Windows, BSD | Linux, macOS, Windows, BSD | Linux, macOS, BSD |
-| Remote storage | SFTP, REST server, S3, Azure, GCS, rclone | Same, plus OneDrive, Google Drive, Dropbox, WebDAV, etc. | SSH |
-| Configuration | Command line | Command line, TOML profiles, hooks | Command line |
-
-## restic and rustic share a format {.center}
-
-rustic reads and writes **restic repositories**
-
-- Use both on the same repository and verify the backups of one with the other
-- rustic was started by a restic contributor who wanted a faster pace: it adds configuration profiles, hooks, cold storage support, and lock-free operation
-- rustic needs less memory
-
-:::{.note}
-
-Never run `restic prune` while a rustic command may be writing to the repository: restic takes a lock that rustic ignores
-
-:::
+|                   | restic                                    | rustic                                                   | BorgBackup        |
+|:------------------|:------------------------------------------|:---------------------------------------------------------|:------------------|
+| Languages         | Go                                        | Rust                                                     | Python & C        |
+| Creation          | 2014                                      | 2022                                                     | 2015              |
+| Repository format | restic                                    | restic                                                   | Borg              |
+| OS                | Linux, macOS, Windows, BSD                | Linux, macOS, Windows, BSD                               | Linux, macOS, BSD |
+| Remote storage    | SFTP, REST server, S3, Azure, GCS, rclone | Same, plus OneDrive, Google Drive, Dropbox, WebDAV, etc. | SSH               |
+| Configuration     | Command line                              | Command line, TOML profiles, hooks                       | Command line      |
 
 ## Which one should you pick? {.center}
 
@@ -414,7 +378,7 @@ Never run `restic prune` while a rustic command may be writing to the repository
 
 ➔ Whatever you pick: test it, automate it, and make sure it keeps running
 
-# 6. restic
+# restic
 
 ## restic {.center}
 
@@ -608,9 +572,9 @@ restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 \
 restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
 ```
 
-- Snapshots are grouped by host and paths. The policy applies to each group
-- `--keep-within 7d` keeps everything from the last 7 days
-- `--dry-run` first. Always
+Snapshots are grouped by host and paths. The policy applies to each group \
+`--keep-within 7d` keeps everything from the last 7 days \
+`--dry-run` first. Always
 
 ## restic: automate {.center}
 
@@ -619,10 +583,10 @@ restic does not schedule anything: use a timer, cron, or the Task Scheduler \
 
 The exit code tells your script how the backup went:
 
-- `0`: success
-- `1`: fatal error, no snapshot was created
-- `3`: some files could not be read (incomplete snapshot)
-- `12`: wrong password
+`0`: success \
+`1`: fatal error, no snapshot was created \
+`3`: some files could not be read (incomplete snapshot) \
+`12`: wrong password
 
 ## restic: a second repository {.center}
 
@@ -640,17 +604,17 @@ restic -r sftp:user@host:/srv/restic-repo copy --from-repo /mnt/usb/restic-repo
 
 :::
 
-# 7. rustic
+# rustic
 
 ## rustic {.center}
 
 [rustic](https://github.com/rustic-rs/rustic) is a restic-compatible backup tool written in Rust
 
-- Same repository format as restic
-- Low memory and CPU usage
-- Lock-free operations
-- Adds configuration profiles, hooks, more backends, and cold storage support
-- Linux, macOS, Windows, BSD
+Same repository format as restic \
+Lower memory usage \
+Lock-free operations \
+Adds configuration profiles, hooks, more backends, and cold storage support \
+Linux, macOS, Windows, BSD
 
 :::{.note}
 
@@ -746,7 +710,7 @@ Copy the snapshots to the repository of another profile:
 rustic copy --target offsite
 ```
 
-# 8. BorgBackup
+# BorgBackup
 
 ## BorgBackup {.center}
 
@@ -933,119 +897,20 @@ Borg2 is a major rewrite: new repository format, new command-line syntax, Window
 - It cannot read Borg 1 repositories: `borg transfer` moves the archives over
 - ➔ Use the stable Borg 1.4 for now
 
-# 9. Putting it all together
+## Other open-source options {.center}
 
-## restic: your own append-only server {.center}
+[Vykar](https://github.com/borgbase/vykar)
 
-[rest-server](https://github.com/restic/rest-server) serves restic and rustic repositories over HTTP(S)
-
-On a machine you trust:
-
-```{.bash}
-rest-server --path /srv/restic --append-only --tls
-```
-
-On your computer:
-
-```{.bash}
-restic -r rest:https://user:pass@host:8000/ init
-restic -r rest:https://user:pass@host:8000/ backup ~ --exclude-caches
-```
-
-:::{.note}
-
-With `--tls`, put the certificate and its private key at the root of the data directory
-
-:::
-
-## restic: maintain an append-only repository {.center}
-
-`forget` and `prune` need the right to delete: run them from a machine you trust, through a channel that allows deletions (e.g. SFTP), not through the append-only server
-
-```{.bash}
-restic forget --keep-within 30d --prune
-```
-
-:::{.note}
-
-With append-only repositories, use `--keep-within`: with other policies, snapshots injected by an attacker could push your real snapshots out of the retention window
-
-:::
-
-## Automate on Linux: a systemd timer {.center}
-
-Two files in `~/.config/systemd/user/`:
-
-::::{.columns}
-
-:::{.column width="47%"}
-
-```{.ini}
-# backup.service
-[Unit]
-Description=Backup
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/backup.sh
-```
-
-:::
-
-:::{.column width="6%"}
-:::
-
-:::{.column width="47%"}
-
-```{.ini}
-# backup.timer
-[Unit]
-Description=Daily backup
-
-[Timer]
-OnCalendar=*-*-* 12:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-:::
-
-::::
-
-```{.bash}
-systemctl --user daemon-reload
-systemctl --user enable --now backup.timer
-systemctl --user list-timers          # next runs
-journalctl --user -u backup.service   # log of the runs
-```
-
-## Databases, virtual machines, containers {.center}
-
-Files that change while they are being read can be backed up in an inconsistent state
-
-- Databases: dump them first
-- Virtual machines: shut them down or use their own snapshot facility
-- Containers: back up their volumes
-
-restic and Borg can store the output of a command directly:
-
-```{.bash}
-restic backup --stdin-from-command --stdin-filename db.sql -- mysqldump mydb
-borg create --content-from-command ::db.sql -- mysqldump mydb
-```
+[Kopia](https://github.com/kopia/kopia)
 
 ## Going further {.center}
 
-- **Your phone** holds your photos and your second factors: back it up too
 - **Wrappers** such as [resticprofile](https://github.com/creativeprojects/resticprofile) (for restic) and [borgmatic](https://github.com/borgmatic-collective/borgmatic) (for Borg) add scheduling, monitoring, and notifications
-- **Other open source options**: [Kopia](https://github.com/kopia/kopia), [Vykar](https://github.com/borgbase/vykar)
 
 ## Resources {.center}
 
-- restic: [GitHub repo](https://github.com/restic/restic), [documentation](https://restic.readthedocs.io/en/stable/), [forum](https://forum.restic.net/)
-- rest-server: [GitHub repo](https://github.com/restic/rest-server)
-- rustic: [GitHub repo](https://github.com/rustic-rs/rustic), [documentation](https://rustic.cli.rs/docs/), [comparison with restic](https://rustic.cli.rs/docs/comparison-restic.html)
-- BorgBackup: [GitHub repo](https://github.com/borgbackup/borg), [documentation](https://borgbackup.readthedocs.io/en/stable/)
-- Our webinar [Hardening your system in the age of agents](wb_security.qmd)
+Our webinar [Hardening your system in the age of agents](wb_security.qmd) \
+restic: [GitHub repo](https://github.com/restic/restic), [documentation](https://restic.readthedocs.io/en/stable/), [forum](https://forum.restic.net/) \
+rest-server: [GitHub repo](https://github.com/restic/rest-server) \
+rustic: [GitHub repo](https://github.com/rustic-rs/rustic), [documentation](https://rustic.cli.rs/docs/), [comparison with restic](https://rustic.cli.rs/docs/comparison-restic.html) \
+BorgBackup: [GitHub repo](https://github.com/borgbackup/borg), [documentation](https://borgbackup.readthedocs.io/en/stable/)
